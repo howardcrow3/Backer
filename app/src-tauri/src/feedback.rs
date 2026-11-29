@@ -40,7 +40,7 @@ pub fn feedback_available() -> bool {
 #[tauri::command]
 pub async fn send_feedback(feedback: Feedback) -> Result<serde_json::Value, String> {
     let platform = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    let payload = body(feedback.rating, &feedback.message, feedback.category.as_deref(), feedback.email.as_deref(), feedback.anonymous, env!("CARGO_PKG_VERSION"), platform)?;
+    let payload = body(feedback.rating, &feedback.message, feedback.category.as_deref(), feedback.email.as_deref(), feedback.anonymous, env!("BACKER_VERSION"), platform)?;
     tauri::async_runtime::spawn_blocking(move || {
         let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs() as i64;
         let (install, sig) = sign(&install_key(), ts, &payload);

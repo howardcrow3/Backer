@@ -548,6 +548,20 @@ pub fn runs_program(running: Option<&(PathBuf, std::time::SystemTime)>, expected
 }
 
 /// Full API for the signed app (ui.sock). One JSON object in, one out.
+/// Version, build and where this agent keeps its state.
+pub fn agent_info(agent: &Agent) -> Value {
+    json!({
+        "version": env!("BACKER_VERSION"),
+        "build": env!("BACKER_BUILD"),
+        "commit": env!("BACKER_COMMIT"),
+        "os": platform::os_version(),
+        "arch": std::env::consts::ARCH,
+        "data_dir": agent.db_path.parent().map(|d| d.display().to_string()).unwrap_or_default(),
+        "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        "pid": std::process::id(),
+    })
+}
+
 pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let p = req.get("params").cloned().unwrap_or(Value::Null);
@@ -577,6 +591,8 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "cancel_verification" => Ok(json!({"cancelled": agent.cancel_verification()})),
             "list_verifications" => agent.list_verifications(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
             "set_verify_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_verify_schedule(need()?, s)),
+            // Settings, About: which agent the app is talking to, so a mismatched one (left over from an older install) shows.
+            "agent_info" => Ok(agent_info(agent)),
             "agent_matches" => {
                 let exe = p.get("exe").and_then(Value::as_str).ok_or("exe required")?;
                 Ok(json!({"current": runs_program(RUNNING_EXE.get_or_init(running_exe).as_ref(), Path::new(exe))}))
@@ -808,6 +824,20 @@ mod tests {
         let r = v(t.id);
         assert_eq!(r["changed_total"], 1);
         assert_eq!(r["wrong_size_total"], 0);
+    }
+
+    #[test]
+    fn agent_info_reports_its_version_build_and_data_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let agent = Agent::new_sync(t.path().join("db.sqlite"), TimeZone::UTC).unwrap();
+        let r = handle_ui(&agent, &json!({"method": "agent_info", "params": {}}));
+        assert_eq!(r["ok"], true);
+        let i = &r["result"];
+        assert_eq!(i["version"], env!("BACKER_VERSION"));
+        assert!(!i["version"].as_str().unwrap().is_empty());
+        assert!(!i["build"].as_str().unwrap().is_empty());
+        assert_eq!(i["data_dir"], t.path().display().to_string());
+        assert!(!i["os"].as_str().unwrap().is_empty());
     }
 
     #[test]

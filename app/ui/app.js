@@ -410,7 +410,7 @@ async function renderSettings() {
   await editionReady;
   if (STORE) {
     const lic = await call('license_status');
-    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div><h2>About</h2><div class="card">Backer ${esc(await appVersion())}. Updates come through the Mac App Store.</div>`;
+    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div>${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
     const cb = $('#loginitem'), note = $('#loginnote');
     const show = st => { cb.checked = st === 'on' || st === 'approval'; note.textContent = st === 'approval' ? 'Allow Backer in System Settings, General, Login Items.' : ''; };
     try { show(await T.core.invoke('login_item')); } catch { cb.disabled = true; }
@@ -427,7 +427,8 @@ async function renderSettings() {
     <h2>Connect an assistant</h2>
     <div class="sub">Add this to your assistant's MCP settings (for Claude Desktop: Settings, Developer, Edit Config), then restart it. It will appear above, waiting for you to allow it.</div>
     <pre class="card mono" style="white-space:pre-wrap;user-select:all">${esc(cfg)}</pre>
-    <button id="copycfg">Copy</button>`;
+    <button id="copycfg">Copy</button>
+    ${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
   const cb = $('#copycfg'); if (cb) cb.onclick = async () => { try { await navigator.clipboard.writeText(cfg); toast('Copied.'); } catch { toast('Select the text and copy it.', true); } };
 }
 
@@ -644,7 +645,7 @@ let savedTheme = 'system'; try { savedTheme = localStorage.getItem(THEME_KEY) ||
 applyTheme(savedTheme);
 const menu = $('#menu'), acct = $('#acct');
 // Every settings section is one row in the menu; each opens Settings scrolled to that section.
-const sectionsFor = () => (STORE ? [['license', 'License'], ['login', 'Start at login']] : [['license', 'License'], ['updates', 'Updates'], ['assistants', 'AI assistants (MCP)']]);
+const sectionsFor = () => (STORE ? [['license', 'License'], ['login', 'Start at login'], ['about', 'About']] : [['license', 'License'], ['updates', 'Updates'], ['assistants', 'AI assistants (MCP)'], ['about', 'About']]);
 editionReady.then(() => { $('#sections').innerHTML = sectionsFor().map(([id, label]) => `<a href="#settings" data-v="settings" data-sec="${id}" role="menuitem">${label}</a>`).join(''); $('#sections').querySelectorAll('a').forEach(a => a.addEventListener('click', e => goNav(a, e))); });
 const goNav = (a, e) => { e.preventDefault(); view = a.dataset.v || 'jobs'; detailId = null; runId = null; browse = null; render().then(() => { if (a.dataset.sec) document.getElementById('s-' + a.dataset.sec)?.scrollIntoView(); }); };
 document.querySelectorAll('nav a:not(#fb-nav)').forEach(a => a.addEventListener('click', e => goNav(a, e)));

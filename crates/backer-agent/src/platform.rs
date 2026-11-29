@@ -267,3 +267,64 @@ mod tests {
         assert!(p.contains("<key>SuccessfulExit</key><false/>"));
     }
 }
+
+/// The operating system's name and version for Settings, About (for example "macOS 15.1" or "Windows 10.0.26100").
+#[cfg(target_os = "macos")]
+pub fn os_version() -> String {
+    // World-readable, also from inside the App Store sandbox.
+    let plist = std::fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").unwrap_or_default();
+    format!("macOS {}", plist_string(&plist, "ProductVersion").unwrap_or_default()).trim().to_string()
+}
+
+#[cfg(windows)]
+pub fn os_version() -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // "Microsoft Windows [Version 10.0.26100.2314]"
+    let out = std::process::Command::new("cmd").args(["/C", "ver"]).creation_flags(CREATE_NO_WINDOW).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    windows_version(&out)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn os_version() -> String {
+    let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    text.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()).unwrap_or_else(|| std::env::consts::OS.to_string())
+}
+
+/// The text of `<string>` that follows `<key>name</key>` in an XML property list.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn plist_string(plist: &str, name: &str) -> Option<String> {
+    let after = &plist[plist.find(&format!("<key>{name}</key>"))?..];
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")?;
+    Some(after[start..start + end].trim().to_string())
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_version(ver_output: &str) -> String {
+    let v = ver_output.split("Version").nth(1).map(|s| s.trim_matches(|c: char| !c.is_ascii_digit() && c != '.').to_string()).unwrap_or_default();
+    if v.is_empty() { "Windows".into() } else { format!("Windows {v}") }
+}
+
+#[cfg(test)]
+mod os_version_tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_macos_version_from_the_plist() {
+        let p = "<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\t<key>ProductVersion</key>\n\t<string>15.1.1</string>\n</dict>";
+        assert_eq!(plist_string(p, "ProductVersion").as_deref(), Some("15.1.1"));
+        assert_eq!(plist_string(p, "Missing"), None);
+    }
+
+    #[test]
+    fn reads_the_windows_version_from_ver() {
+        assert_eq!(windows_version("\r\nMicrosoft Windows [Version 10.0.26100.2314]\r\n"), "Windows 10.0.26100.2314");
+        assert_eq!(windows_version(""), "Windows");
+    }
+
+    #[test]
+    fn always_names_the_system() {
+        assert!(!os_version().is_empty());
+    }
+}

@@ -37,6 +37,9 @@ key under Settings. A key covers every 1.x version.
 - **"NAS not reachable"**: check the NAS is on and the share is mounted or the address is right. Backer retries and
   then sends a notification.
 - **Nothing runs on schedule**: make sure the Backer service is running (menu bar or system tray icon).
+- **Settings, About** shows the app and background agent versions, your license, your system and the data folder.
+  If it says the background agent does not match, quit Backer from the menu bar and open it again.
+  **Copy details** puts all of it on the clipboard for a support email (only the start and end of your key).
 - **Contact support** at info@turtlebox.studio and attach the service log:
   - Mac: `~/Library/Application Support/Backer/agent.log`
   - Windows: `%LOCALAPPDATA%\Backer\agent.log`

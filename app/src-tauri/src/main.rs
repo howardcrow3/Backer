@@ -4,10 +4,11 @@
 #[cfg(feature = "direct")]
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-#[cfg(feature = "direct")]
+#[cfg(all(feature = "direct", any(target_os = "macos", windows)))]
 use std::process::Command;
 #[cfg(feature = "direct")]
 mod deep_link;
+mod about;
 mod feedback;
 mod tray_dot;
 
@@ -108,13 +109,19 @@ fn open_purchase_page() -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("The store address is not set up in this build.".into());
     }
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let r = std::process::Command::new("xdg-open").arg(url).spawn();
-    r.map(|_| ()).map_err(|e| e.to_string())
+    about::open_external(url)
+}
+
+/// The folder with Backer's settings, history and service log.
+#[cfg(feature = "direct")]
+fn data_folder() -> PathBuf {
+    data_dir()
+}
+
+/// The sandbox makes $HOME this app's own container, so this lands inside it.
+#[cfg(feature = "mas")]
+fn data_folder() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Application Support/Backer")
 }
 
 #[cfg(feature = "mas")]
@@ -194,11 +201,10 @@ fn ensure_agent() {
     if AGENT.get().is_some() {
         return;
     }
-    // The sandbox makes $HOME this app's own container, so this lands inside it.
-    let dir = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Application Support/Backer");
+    let dir = data_folder();
     let _ = std::fs::create_dir_all(&dir);
     let log = std::sync::Arc::new(backer_agent::svclog::SvcLog::new(&dir));
-    log.line(&format!("starting, version {}, data folder {}", env!("CARGO_PKG_VERSION"), dir.display()));
+    log.line(&format!("starting, version {} (build {}), data folder {}", env!("BACKER_VERSION"), env!("BACKER_BUILD"), dir.display()));
     // Regain access to the folders chosen in earlier sessions before any backup can start.
     #[cfg(target_os = "macos")]
     {
@@ -429,7 +435,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![agent_call, mcp_config, save_text_file, open_purchase_page, check_update, install_update, edition, remember_folders, login_item, set_login_item, feedback::feedback_available, feedback::send_feedback])
+        .invoke_handler(tauri::generate_handler![agent_call, mcp_config, save_text_file, open_purchase_page, check_update, install_update, edition, remember_folders, login_item, set_login_item, feedback::feedback_available, feedback::send_feedback, about::app_info, about::open_link, about::open_data_folder])
         .setup(|app| {
             ensure_agent();
             #[cfg(feature = "direct")]
