@@ -10,6 +10,7 @@ mas = []
 
 [build-dependencies]
 cc = "1"
+serde_json.workspace = true
 
 [dependencies]
 backer-core.workspace = true

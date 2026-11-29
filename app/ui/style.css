@@ -168,3 +168,4 @@ table.num-table{margin-top:0}
 .stars button.on{color:var(--accent);border-color:var(--accent)}
 .fb-cats{flex-wrap:wrap;margin:4px 0 12px}
 .fb-cat{display:flex;align-items:center;gap:6px;cursor:pointer}
+table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;height:auto}table.about td{word-break:break-word}table.about td.mono button{margin-left:6px}

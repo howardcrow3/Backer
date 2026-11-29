@@ -1,6 +1,7 @@
 // Small Objective-C layer for the Mac App Store edition: things the sandbox only allows through system frameworks.
 // Plain C functions so Rust can call them without any binding crates. Built only with the `mas` feature (see build.rs).
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <UserNotifications/UserNotifications.h>
 #include <stdlib.h>
@@ -94,5 +95,24 @@ void backer_notify(const char *title, const char *body) {
             UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:[[NSUUID UUID] UUIDString] content:m trigger:nil];
             [c addNotificationRequest:r withCompletionHandler:nil];
         }];
+    }
+}
+
+// ---- Opening a web page, an email or a folder (Settings, About) ----
+
+// Opens an https: or mailto: URL with the user's default app. Returns 1 when the system accepted it.
+int backer_open_url(const char *url) {
+    @autoreleasepool {
+        NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+        if (!u) return 0;
+        return [[NSWorkspace sharedWorkspace] openURL:u] ? 1 : 0;
+    }
+}
+
+// Shows a folder in Finder. Returns 1 when the system accepted it.
+int backer_open_path(const char *path) {
+    @autoreleasepool {
+        NSURL *u = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path] isDirectory:YES];
+        return [[NSWorkspace sharedWorkspace] openURL:u] ? 1 : 0;
     }
 }

@@ -80,7 +80,7 @@ impl HttpServer {
 impl LicenseServer for HttpServer {
     fn activate(&self, key: &str, machine: &str) -> Result<String, ServerError> {
         let platform = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-        let v = self.post("activate", serde_json::json!({"key": key, "machine": machine, "app_version": env!("CARGO_PKG_VERSION"), "platform": platform}))?;
+        let v = self.post("activate", serde_json::json!({"key": key, "machine": machine, "app_version": env!("BACKER_VERSION"), "platform": platform}))?;
         v.get("token").and_then(|t| t.as_str()).map(str::to_string).ok_or_else(|| ServerError::Unreachable("license server sent no token".into()))
     }
     fn deactivate(&self, key: &str, machine: &str) -> Result<(), ServerError> {
@@ -351,11 +351,55 @@ impl Licensing {
         if let Some(p) = problem {
             v["problem"] = json!(p);
         }
+        if !STORE_EDITION {
+            v["seats"] = json!(SEATS);
+            // Settings, About: enough of the key to tell which one this is, never the whole key.
+            if let Some(key) = s.key.as_deref() {
+                v["key_hint"] = json!(key_hint(key));
+                if let Some(l) = self.valid_license(&s.key) {
+                    v["issued_day"] = json!(l.issued_day);
+                }
+                if let Some(a) = self.bound_token(&s) {
+                    v["confirmed_until"] = json!(a.expires_at);
+                }
+            }
+            if matches!(v["state"].as_str(), Some("trial" | "expired")) {
+                v["trial_ends"] = json!(s.first_run + TRIAL_DAYS * DAY);
+            }
+        }
         v
     }
 }
 
+/// Computers one key works on (the license service enforces it; this is for display).
+pub const SEATS: u32 = 2;
+
+/// "BACKER-ABCDE-…-VWXYZ": the first and last group of the key as the user entered it.
+fn key_hint(key: &str) -> String {
+    let upper = key.trim().to_ascii_uppercase();
+    let body = upper.strip_prefix("BACKER").unwrap_or(&upper);
+    let clean: Vec<char> = body.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if clean.len() < 15 {
+        return "BACKER-…".into();
+    }
+    let first: String = clean[..5].iter().collect();
+    let last: String = clean[(clean.len() - 1) / 5 * 5..].iter().collect();
+    format!("BACKER-{first}-…-{last}")
+}
+
 pub const TRIAL_ENDED: &str = "Your 14-day trial has ended. Enter a license key in Settings to keep backing up. Your backups, history, Verify and restore still work.";
+
+#[cfg(test)]
+mod hint_tests {
+    use super::key_hint;
+
+    #[test]
+    fn shows_only_the_first_and_last_group() {
+        assert_eq!(key_hint("BACKER-ABCDE-FGHIJ-KLMNO-PQ"), "BACKER-ABCDE-…-PQ");
+        assert_eq!(key_hint("backer abcde fghij klmno pqrst"), "BACKER-ABCDE-…-PQRST");
+        assert_eq!(key_hint("short"), "BACKER-…");
+    }
+}
 
 #[cfg(all(test, feature = "mas"))]
 mod store_tests {
@@ -536,6 +580,26 @@ mod tests {
         w.fake.down.store(false, Ordering::SeqCst);
         w.fake.now.store(day(105), Ordering::SeqCst);
         assert!(matches!(l.retry(day(105)), Ok(Status::Licensed { .. })));
+    }
+
+    #[test]
+    fn status_shows_the_details_for_about_but_never_the_whole_key() {
+        let w = world();
+        let d = tempfile::tempdir().unwrap();
+        let l = computer(&w, d.path(), "machine-aaaaaaaa", T0);
+        let trial = l.json(T0);
+        assert_eq!(trial["trial_ends"], T0 + TRIAL_DAYS * DAY);
+        assert_eq!(trial["seats"], SEATS);
+        assert!(trial.get("key_hint").is_none());
+        l.set_key(&w.key, T0).unwrap();
+        let j = l.json(T0);
+        assert_eq!(j["state"], "licensed");
+        let hint = j["key_hint"].as_str().unwrap();
+        assert!(hint.starts_with("BACKER-") && hint.contains('…'), "{hint}");
+        assert!(!j.to_string().contains(&w.key), "the whole key must not leave the agent");
+        assert!(j["confirmed_until"].as_i64().unwrap() > T0);
+        assert!(j["issued_day"].as_u64().is_some());
+        assert!(j.get("trial_ends").is_none());
     }
 
     #[test]
