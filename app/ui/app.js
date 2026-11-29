@@ -599,13 +599,15 @@ document.addEventListener('click', async e => {
     t.disabled = false; t.textContent = 'Check for updates'; return;
   } else if (ds.buy !== undefined) { try { await T.core.invoke('open_purchase_page'); } catch (e) { toast('Could not open the store page: ' + (e && e.message || e), true); } return; }
   else if (ds.activate !== undefined) {
-    const key = ($('#lickey') || {}).value || '';
+    const key = (($('#lickey') || {}).value || '').trim();
+    if (!key) { toast('Paste your license key into the box first, then click Activate.', true); return; }
     t.disabled = true;
     try {
       const r = await call('set_license_key', { key });
       toast(r && r.state === 'licensed' ? 'License activated. Thank you!' : 'Key saved. Backer will finish activating as soon as it can reach the license server.');
     }
-    catch (e) { toast(e && e.message || String(e), true); }
+    // Leave the page (and the key in the box) as it is, so the key can be corrected and tried again.
+    catch (e) { toast((e && e.message) || String(e) || 'Backer couldn’t activate that key.', true); t.disabled = false; return; }
     t.disabled = false;
   }
   else if (ds.retry !== undefined) {
@@ -658,6 +660,13 @@ menu.addEventListener('click', e => {
   if (b) { applyTheme(b.dataset.themeSet); try { localStorage.setItem(THEME_KEY, b.dataset.themeSet); } catch {} return; }
   if (e.target.closest('a,[data-buy],[data-go]')) setMenu(false);
 });
-render(); timer = setInterval(() => { if (!$('#dlg').open && !browse && (!runId || runLive) && document.activeElement?.id !== 'q') render(); }, 3000);
+// The page redraws itself every few seconds to show live progress. It must not redraw while someone is typing in a
+// field on the page, or a pasted license key (or a half-typed search) would be wiped before it is used.
+const typingOnPage = () => {
+  const a = document.activeElement;
+  if (a && $('#main').contains(a) && a.matches('input:not([type=checkbox]):not([type=radio]), textarea, select')) return true;
+  return !!($('#lickey') && $('#lickey').value.trim());
+};
+render(); timer = setInterval(() => { if (!$('#dlg').open && !browse && (!runId || runLive) && !typingOnPage()) render(); }, 3000);
 // A backer://activate link from the purchase email was opened: the app already tried the key, so say what happened.
 T.event.listen('license-link', e => { toast(e.payload.message, !e.payload.ok); render(); });
