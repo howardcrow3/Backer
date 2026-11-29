@@ -125,7 +125,9 @@ function licenseHtml(l) {
 
 async function render() {
   await editionReady;
-  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
+  // Only the sidebar's own rows show which page is open. The account menu's Settings rows all lead to the same page,
+  // so marking them too lit every one of them at once whenever Settings was open.
+  document.querySelectorAll('nav > a').forEach(a => a.classList.toggle('on', a.dataset.v === view));
   try {
     $('#agent').textContent = 'Agent running';
     const jobs = await call('list_jobs');
