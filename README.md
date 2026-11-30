@@ -13,7 +13,7 @@ Backer costs $4.99, once, after a free 14-day trial. More at [turtlebox.studio/b
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/jobs-dark.png">
-    <img alt="The Backer jobs list showing four backup jobs with their status, schedule and next run, and a notice about files deleted on the computer" src="docs/images/jobs-light.png" width="860">
+    <img alt="The Backer jobs list showing five backup jobs with their status, schedule and next run, and a notice about files deleted on the computer" src="docs/images/jobs-light.png" width="860">
   </picture>
 </p>
 
