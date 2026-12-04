@@ -206,7 +206,8 @@ jobs:
 
   windows:
     needs: [test, nas-integration]
-    # Unsigned per-machine MSI for 64-bit Windows (installs to Program Files). SmartScreen will warn until it is signed.
+    # Per-machine MSI for 64-bit Windows (installs to Program Files). Signed with Azure Artifact Signing when
+    # WINDOWS_SIGNING=true (docs/windows-signing.md); unsigned otherwise, and SmartScreen then warns.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -265,14 +266,45 @@ jobs:
           AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
         run: |
           CFG=(); [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] && CFG=(--config '{"bundle":{"createUpdaterArtifacts":false}}')
-          # Windows code signing with Azure Trusted Signing. OFF until the repository variable WINDOWS_SIGNING=true
-          # (set it after Azure identity validation finishes and the secrets below exist). See docs/windows-signing.md.
+          # Windows code signing with Azure Artifact Signing (formerly Trusted Signing). OFF until the repository
+          # variable WINDOWS_SIGNING=true. See docs/windows-signing.md. Tauri runs signCommand on the app exe, the
+          # bundled backer-agent.exe and the MSI, then makes the updater .sig over the signed MSI.
           if [ "$WINDOWS_SIGNING" = "true" ]; then
-            cargo install trusted-signing-cli --locked
-            SIGN="trusted-signing-cli -e $AZURE_SIGNING_ENDPOINT -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Backer %1"
+            MISSING=""
+            for n in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE; do
+              [ -n "${!n}" ] || MISSING="$MISSING $n"
+            done
+            [ -z "$MISSING" ] || { echo "::error::WINDOWS_SIGNING=true but these secrets/variables are not set:$MISSING"; exit 1; }
+            # The signer needs signtool from the Windows SDK; use the newest x64 one on the runner.
+            SIGNTOOL=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/signtool.exe | sort -V | tail -1)
+            [ -n "$SIGNTOOL" ] || { echo "::error::signtool.exe not found on the runner"; exit 1; }
+            export SIGNTOOL_PATH="$(cygpath -w "$SIGNTOOL")"
+            echo "Using signtool at $SIGNTOOL_PATH"
+            cargo install artifact-signing-cli --version 0.12.0 --locked
+            SIGN="artifact-signing-cli -e ${AZURE_SIGNING_ENDPOINT%/} -a $AZURE_SIGNING_ACCOUNT -c $AZURE_SIGNING_PROFILE -d Backer %1"
             CFG+=(--config "{\"bundle\":{\"windows\":{\"signCommand\":\"$SIGN\"}}}")
           fi
           cargo tauri build "${CFG[@]}" --bundles msi
+      - name: Check the Windows signatures
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING: ${{ vars.WINDOWS_SIGNING }}
+        run: |
+          $msi = (Get-ChildItem app/src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1).FullName
+          # Unpack the MSI (administrative install, nothing is installed) to check the programs inside it too.
+          $x = Join-Path $env:RUNNER_TEMP 'msi-contents'
+          $p = Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$x`"" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Write-Host "::error::could not unpack the MSI ($($p.ExitCode))"; exit 1 }
+          $files = @(Get-Item $msi) + @(Get-ChildItem -Recurse $x -Filter *.exe)
+          $bad = 0
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            Write-Host ("{0,-22} {1,-10} {2}" -f $f.Name, $s.Status, $s.SignerCertificate.Subject)
+            if ($s.Status -ne 'Valid') { $bad++ }
+          }
+          if ($env:WINDOWS_SIGNING -eq 'true') {
+            if ($bad -gt 0) { Write-Host "::error::$bad Windows file(s) are not validly signed"; exit 1 }
+          } else { Write-Host 'Windows signing is off (WINDOWS_SIGNING is not true); unsigned files are expected.' }
       - name: Install, launch and uninstall the installer (real install on the runner)
         shell: pwsh
         run: |
