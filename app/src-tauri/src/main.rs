@@ -9,6 +9,8 @@ use std::process::Command;
 #[cfg(feature = "direct")]
 mod deep_link;
 mod about;
+#[cfg(feature = "direct")]
+mod autostart;
 mod feedback;
 mod tray_dot;
 
@@ -361,8 +363,11 @@ fn remember_folders(paths: Vec<String>) -> bool {
 }
 
 /// "on", "off", "approval" (waiting for the user in System Settings) or "unsupported".
+/// Mac App Store: the app's login item. Direct download: open the tray icon at login (on unless turned off).
 #[tauri::command]
 fn login_item() -> &'static str {
+    #[cfg(all(feature = "direct", any(target_os = "macos", windows)))]
+    return if autostart::wanted(&data_dir()) && autostart::registered() { "on" } else { "off" };
     #[cfg(all(feature = "mas", target_os = "macos"))]
     return match backer_agent::native::login_item() {
         backer_agent::native::LoginItem::On => "on",
@@ -380,6 +385,13 @@ fn set_login_item(on: bool) -> Result<&'static str, String> {
         if !backer_agent::native::set_login_item(on) {
             return Err("macOS would not change the login item. You can change it in System Settings, General, Login Items.".into());
         }
+        return Ok(login_item());
+    }
+    #[cfg(all(feature = "direct", any(target_os = "macos", windows)))]
+    {
+        let dir = data_dir();
+        autostart::set_wanted(&dir, on).map_err(|e| e.to_string())?;
+        autostart::sync(&dir)?;
         return Ok(login_item());
     }
     #[allow(unreachable_code)]
@@ -425,11 +437,14 @@ fn main() {
         // another tray icon or window: it asks the running copy to show its window and then exits.
         // If this copy's program file was replaced since it started (a new version installed over it), the running
         // copy is out of date: restart into the new one, whose start-up also restarts an out-of-date agent.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if replaced_on_disk() {
                 app.restart();
             }
-            show_main(app)
+            // The login start finding Backer already running leaves it as it is.
+            if !autostart::started_hidden(&args) {
+                show_main(app)
+            }
         }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
@@ -440,6 +455,15 @@ fn main() {
             ensure_agent();
             #[cfg(feature = "direct")]
             deep_link::setup(app);
+            // Direct download: open at login with only the tray icon, so people can see Backer is running.
+            // The registration is refreshed at every start so it follows the app if it moves.
+            #[cfg(feature = "direct")]
+            {
+                let _ = autostart::sync(&data_dir());
+                if autostart::started_hidden(std::env::args()) {
+                    hide_main(app.handle());
+                }
+            }
             // Started by macOS at login: stay in the menu bar with the window hidden.
             #[cfg(all(feature = "mas", target_os = "macos"))]
             if backer_agent::native::launched_as_login_item() {
