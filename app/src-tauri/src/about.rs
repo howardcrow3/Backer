@@ -21,6 +21,7 @@ pub fn link_url(which: &str) -> Option<&'static str> {
         "support" => "mailto:info@turtlebox.studio?subject=Backer%20support",
         "privacy" => "https://turtlebox.studio/privacy.html",
         "usage" => "https://turtlebox.studio/privacy.html#usage",
+        "terms" => "https://turtlebox.studio/terms.html",
         "account" if !cfg!(feature = "mas") => "https://turtlebox.studio/account",
         _ => return None,
     })

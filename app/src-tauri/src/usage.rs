@@ -1,6 +1,6 @@
 //! Anonymous usage statistics: counts which features are used, and once a day sends one summary to the High Turtle
 //! usage service. What is counted and sent, and why nothing in it identifies anyone, is in
-//! `backer_license::usage`. Always on; the first-run notice and Settings say so.
+//! `backer_license::usage`. Always on, part of the terms the user accepts at first run; Settings describes it.
 
 use std::sync::Mutex;
 
@@ -61,6 +61,7 @@ pub fn usage_status() -> serde_json::Value {
 }
 
 #[tauri::command]
+/// The user accepted the terms in the first-run step.
 pub fn usage_notice_seen() {
     with(|s| {
         s.notice_seen = true;
@@ -84,7 +85,8 @@ pub fn start() {
 
 fn send_if_due() {
     let today = usage::today_utc();
-    if !with(|s| (s.due(&today), false)) {
+    // Nothing is sent until the user has accepted the terms (first-run step), which include these statistics.
+    if !with(|s| (s.due(&today) && s.notice_seen, false)) {
         return;
     }
     // Facts from the agent; if it is not answering, try again in an hour.

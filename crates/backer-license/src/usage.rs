@@ -4,8 +4,8 @@
 //! The app counts which features are opened, used and abandoned, keeps those counts in a small file on this
 //! computer, and at most once a day sends one summary. The summary has no install id, license key, email, name,
 //! file name or path: only the app version, OS, license state, feature ids from [`CATALOG`], whole numbers and a
-//! few fixed setting values. It is always on (Howard, 2026-12-05: needed to run and improve Backer); the app says so
-//! in a first-run notice and in Settings. Because there is no off switch, the summary must stay strictly anonymous.
+//! few fixed setting values. It is always on (Howard, 2026-12-05: needed to run and improve Backer) and part of
+//! the terms the user accepts at first run; nothing is sent before that. Settings describes it. Because there is no off switch, the summary must stay strictly anonymous.
 //!
 //! Everything here is pure (no network, no files) so it can be tested; the app shell does the I/O.
 
@@ -158,7 +158,7 @@ pub struct Counts {
 /// What the app keeps on this computer between summaries (usage.json in Backer's data folder).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
-    /// The first-run notice was shown.
+    /// The user accepted the terms (first-run step). Nothing is sent before this.
     #[serde(default)]
     pub notice_seen: bool,
     /// Day of first run, "YYYY-MM-DD". Only its ISO week is ever sent.

@@ -1,4 +1,4 @@
-// Anonymous usage statistics: the Settings section, the one-time notice, and counting which screens people open.
+// Anonymous usage statistics: the Settings section, the first-run accept-the-terms step, and counting which screens people open.
 // What is sent, and why nothing in it identifies anyone, is in crates/backer-license/src/usage.rs.
 const usageUi = (() => {
   let lastView = null;
@@ -21,17 +21,24 @@ const usageUi = (() => {
     if (what) what.onclick = e => { e.preventDefault(); invoke('open_link', { which: 'usage' }).catch(() => {}); };
   }
 
-  // First run: one short notice, shown until the user presses OK.
+  // First run: accept the terms (which include these statistics) before using Backer. Nothing is sent until then.
   async function notice() {
     let st; try { st = await invoke('usage_status'); } catch { return; }
     if (st.notice_seen || document.getElementById('usagenote')) return;
     const el = document.createElement('div');
-    el.id = 'usagenote'; el.className = 'card'; el.setAttribute('role', 'status');
-    el.style.cssText = 'position:fixed;right:16px;bottom:16px;max-width:380px;z-index:50;box-shadow:0 4px 18px rgba(0,0,0,.18)';
-    el.innerHTML = `<div>Backer sends anonymous usage statistics once a day: which features are used, never your files or anything that identifies you. Settings shows exactly what is sent.</div>
-      <div class="row" style="justify-content:flex-end;margin-top:8px"><button class="pri" data-usageok>OK</button></div>`;
+    el.id = 'usagenote';
+    el.style.cssText = 'position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.35);display:grid;place-items:center';
+    el.innerHTML = `<div class="card" role="dialog" aria-modal="true" aria-labelledby="usagetitle" style="max-width:520px;padding:20px 24px">
+      <h2 id="usagetitle" style="margin-top:0">Before you start</h2>
+      <p>By using Backer you agree to the Turtlebox terms of use.</p>
+      <p>Once a day Backer sends anonymous usage statistics: which features were used, the app version, your system type and license type. Never your name, email, license key, files, folder names or anything that identifies you or this computer. They help us keep Backer working well and improve it, and they are part of how Backer works.</p>
+      <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap"><button data-usageterms>Read the terms</button><button data-usagewhat2>Privacy notice</button><button class="pri" data-usageok>Accept and continue</button></div></div>`;
     document.body.appendChild(el);
-    el.querySelector('[data-usageok]').onclick = () => { invoke('usage_notice_seen').catch(() => {}); el.remove(); };
+    el.querySelector('[data-usageterms]').onclick = () => invoke('open_link', { which: 'terms' }).catch(() => {});
+    el.querySelector('[data-usagewhat2]').onclick = () => invoke('open_link', { which: 'usage' }).catch(() => {});
+    const ok = el.querySelector('[data-usageok]');
+    ok.onclick = () => { invoke('usage_notice_seen').catch(() => {}); el.remove(); };
+    ok.focus();
   }
 
   return { mark, view, html, wire, notice };
