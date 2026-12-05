@@ -294,14 +294,20 @@ async function exportLog() {
   if (saved) toast('Log saved.');
 }
 
+// Ticked rows on the Deleted files page. The page redraws every few seconds, so the ticks live here, not in the DOM.
+const deletedPicked = new Set();
+const pickKey = (job, path) => `${job}\t${path}`;
 async function renderDeleted() {
   const list = await call('list_deleted');
+  const listed = new Set(list.map(d => pickKey(d.job_id, d.dest_path)));
+  for (const k of [...deletedPicked]) if (!listed.has(k)) deletedPicked.delete(k);
   $('#main').innerHTML = `<h1>Deleted files</h1><div class="sub">Deleted on your Mac but still on the NAS. Nothing is removed until you say so.</div>
-    ${list.length ? `<table><thead><tr><th></th><th>File</th><th>Detected</th><th>Size</th></tr></thead><tbody>${list.map(d => `<tr><td><input type="checkbox" style="width:auto;height:auto" data-job="${d.job_id}" value="${esc(d.dest_path)}"></td><td class="mono">${esc(d.dest_path)}</td><td>${fmtTime(d.detected)}</td><td>${fmtBytes(d.size)}</td></tr>`).join('')}</tbody></table>
+    ${list.length ? `<table><thead><tr><th></th><th>File</th><th>Detected</th><th>Size</th></tr></thead><tbody>${list.map(d => `<tr><td><input type="checkbox" style="width:auto;height:auto" data-job="${d.job_id}" value="${esc(d.dest_path)}" ${deletedPicked.has(pickKey(d.job_id, d.dest_path)) ? 'checked' : ''}></td><td class="mono">${esc(d.dest_path)}</td><td>${fmtTime(d.detected)}</td><td>${fmtBytes(d.size)}</td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:12px"><button id="keep">Keep on NAS</button><button class="bad" id="rm">Remove from NAS…</button></div>` : '<div class="card">Nothing to review.</div>'}`;
-  const picked = () => [...document.querySelectorAll('#main input:checked')].map(i => ({ job: +i.dataset.job, path: i.value }));
+  document.querySelectorAll('#main input[data-job]').forEach(i => i.addEventListener('change', () => { const k = pickKey(i.dataset.job, i.value); i.checked ? deletedPicked.add(k) : deletedPicked.delete(k); }));
+  const picked = () => [...document.querySelectorAll('#main input[data-job]:checked')].map(i => ({ job: +i.dataset.job, path: i.value }));
   const byJob = ps => ps.reduce((m, p) => ((m[p.job] ||= []).push(p.path), m), {});
-  if ($('#keep')) $('#keep').onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); render(); };
+  if ($('#keep')) $('#keep').onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); deletedPicked.clear(); render(); };
   if ($('#rm')) $('#rm').onclick = () => {
     const ps = picked(); if (!ps.length) return;
     const d = $('#dlg');
@@ -309,7 +315,7 @@ async function renderDeleted() {
       <div class="card mono">${ps.slice(0, 5).map(p => esc(p.path)).join('<br>')}${ps.length > 5 ? `<br>…and ${ps.length - 5} more` : ''}</div>
       <div class="row" style="justify-content:flex-end"><button id="c">Cancel</button><button class="bad" id="go">Remove ${ps.length}</button></div>`;
     d.showModal(); $('#c', d).onclick = () => d.close();
-    $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); d.close(); render(); };
+    $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); deletedPicked.clear(); d.close(); render(); };
   };
 }
 

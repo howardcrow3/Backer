@@ -603,7 +603,9 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "save_job" => {
                 let mut job: Job = serde_json::from_value(p.get("job").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
                 Destination::parse(&job.dest_root).map_err(es)?;
-                let id = agent.store().map_err(es)?.save_job(&mut job).map_err(es)?;
+                let store = agent.store().map_err(es)?;
+                job.check_no_shared_folders(&store.list_jobs().map_err(es)?).map_err(es)?;
+                let id = store.save_job(&mut job).map_err(es)?;
                 *agent.new_job_request.lock().unwrap() = None; // the user has set up a job, so any waiting request is done
                 Ok(json!({"job_id": id}))
             }
@@ -717,6 +719,27 @@ mod tests {
         assert_eq!(r["result"][0]["outcome"], "Removed");
         assert_eq!(r["result"][1]["outcome"], "NotListed");
         assert!(!t.dst.join("mac/src/b").exists() && t.dst.join("mac/src/a").exists());
+    }
+
+    #[test]
+    fn a_second_job_cannot_use_a_nas_folder_another_job_already_uses() {
+        let t = setup();
+        let ui = |m: &str, p: Value| handle_ui(&t.agent, &json!({"method": m, "params": p}));
+        let mut other = t.agent.store().unwrap().get_job(t.id).unwrap().unwrap();
+        other.id = 0;
+        other.name = "other".into();
+        other.folders[0].source = t.dst.parent().unwrap().join("elsewhere/src").to_string_lossy().into();
+        for dest in ["mac/src", "MAC/Src", "mac/src/inner", "mac"] {
+            other.folders[0].dest = dest.into();
+            let r = ui("save_job", json!({"job": other}));
+            assert_eq!(r["ok"], false, "{dest} overlaps mac/src");
+            assert!(r["error"].as_str().unwrap().contains("already used by the job"), "{r}");
+        }
+        other.folders[0].dest = "mac/src2".into();
+        assert_eq!(ui("save_job", json!({"job": other}))["ok"], true);
+        // Editing the first job (same id) is not a clash with itself.
+        let me = t.agent.store().unwrap().get_job(t.id).unwrap().unwrap();
+        assert_eq!(ui("save_job", json!({"job": me}))["ok"], true);
     }
 
     #[test]
