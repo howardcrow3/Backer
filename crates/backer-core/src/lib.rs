@@ -87,6 +87,26 @@ pub struct Job {
 }
 
 impl Job {
+    /// Refuses a job that would share NAS folders with another job on the same destination. Two jobs writing
+    /// into one folder overwrite each other's copies, and removing a file one of them flagged as deleted would
+    /// remove the other job's copy of the same name.
+    pub fn check_no_shared_folders<'a>(&self, others: impl IntoIterator<Item = &'a Job>) -> Result<()> {
+        for other in others {
+            if other.id == self.id || other.dest_root.trim_end_matches(['/', '\\']) != self.dest_root.trim_end_matches(['/', '\\']) {
+                continue;
+            }
+            for a in &self.folders {
+                if let Some(b) = other.folders.iter().find(|b| dests_overlap(&a.dest, &b.dest)) {
+                    return Err(Error::Invalid(format!(
+                        "the NAS folder {} is already used by the job \"{}\" ({}). Choose a different subfolder on the NAS for this job.",
+                        a.dest, other.name, b.dest
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
             return Err(Error::Invalid("name is empty".into()));
@@ -378,6 +398,13 @@ pub struct VerificationSummary {
 
 /// Name of the marker file that proves the destination is the real NAS and not an empty mount point.
 pub const DEST_MARKER: &str = ".backer-destination";
+
+/// True when two NAS folders are the same folder or one is inside the other. NAS shares are usually
+/// case-insensitive, so letter case is ignored.
+pub fn dests_overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_matches('/').to_lowercase(), b.trim_matches('/').to_lowercase());
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
 
 #[cfg(test)]
 mod tests {

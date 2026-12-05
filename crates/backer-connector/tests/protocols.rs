@@ -71,6 +71,11 @@ fn exercise(root: &dyn Nas, dest: &Destination, access: &Access, sub: &str) {
     let b = src(b"second version, longer");
     assert_eq!(c.put_file(b.path(), "Docs/2026/notes.txt", 2, 1).unwrap().size, 22);
     assert!(c.list_temp_files("Docs/2026").unwrap().is_empty());
+    let left: Vec<_> = c.list_dir("Docs/2026").unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(left, vec!["notes.txt".to_string()], "the replaced copy is not left behind");
+    let mut back = vec![];
+    c.read_file("Docs/2026/notes.txt", &mut back).unwrap();
+    assert_eq!(back, b"second version, longer");
 
     // A larger file crosses several protocol-level chunks.
     let big: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();

@@ -294,14 +294,20 @@ async function exportLog() {
   if (saved) toast('Log saved.');
 }
 
+// Ticked rows on the Deleted files page. The page redraws every few seconds, so the ticks live here, not in the DOM.
+const deletedPicked = new Set();
+const pickKey = (job, path) => `${job}\t${path}`;
 async function renderDeleted() {
   const list = await call('list_deleted');
+  const listed = new Set(list.map(d => pickKey(d.job_id, d.dest_path)));
+  for (const k of [...deletedPicked]) if (!listed.has(k)) deletedPicked.delete(k);
   $('#main').innerHTML = `<h1>Deleted files</h1><div class="sub">Deleted on your Mac but still on the NAS. Nothing is removed until you say so.</div>
-    ${list.length ? `<table><thead><tr><th></th><th>File</th><th>Detected</th><th>Size</th></tr></thead><tbody>${list.map(d => `<tr><td><input type="checkbox" style="width:auto;height:auto" data-job="${d.job_id}" value="${esc(d.dest_path)}"></td><td class="mono">${esc(d.dest_path)}</td><td>${fmtTime(d.detected)}</td><td>${fmtBytes(d.size)}</td></tr>`).join('')}</tbody></table>
+    ${list.length ? `<table><thead><tr><th></th><th>File</th><th>Detected</th><th>Size</th></tr></thead><tbody>${list.map(d => `<tr><td><input type="checkbox" style="width:auto;height:auto" data-job="${d.job_id}" value="${esc(d.dest_path)}" ${deletedPicked.has(pickKey(d.job_id, d.dest_path)) ? 'checked' : ''}></td><td class="mono">${esc(d.dest_path)}</td><td>${fmtTime(d.detected)}</td><td>${fmtBytes(d.size)}</td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:12px"><button id="keep">Keep on NAS</button><button class="bad" id="rm">Remove from NAS…</button></div>` : '<div class="card">Nothing to review.</div>'}`;
-  const picked = () => [...document.querySelectorAll('#main input:checked')].map(i => ({ job: +i.dataset.job, path: i.value }));
+  document.querySelectorAll('#main input[data-job]').forEach(i => i.addEventListener('change', () => { const k = pickKey(i.dataset.job, i.value); i.checked ? deletedPicked.add(k) : deletedPicked.delete(k); }));
+  const picked = () => [...document.querySelectorAll('#main input[data-job]:checked')].map(i => ({ job: +i.dataset.job, path: i.value }));
   const byJob = ps => ps.reduce((m, p) => ((m[p.job] ||= []).push(p.path), m), {});
-  if ($('#keep')) $('#keep').onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); render(); };
+  if ($('#keep')) $('#keep').onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); deletedPicked.clear(); render(); };
   if ($('#rm')) $('#rm').onclick = () => {
     const ps = picked(); if (!ps.length) return;
     const d = $('#dlg');
@@ -309,7 +315,7 @@ async function renderDeleted() {
       <div class="card mono">${ps.slice(0, 5).map(p => esc(p.path)).join('<br>')}${ps.length > 5 ? `<br>…and ${ps.length - 5} more` : ''}</div>
       <div class="row" style="justify-content:flex-end"><button id="c">Cancel</button><button class="bad" id="go">Remove ${ps.length}</button></div>`;
     d.showModal(); $('#c', d).onclick = () => d.close();
-    $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); d.close(); render(); };
+    $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); deletedPicked.clear(); d.close(); render(); };
   };
 }
 
@@ -477,6 +483,12 @@ const wizardSchedule = w => ({
   monthly: { kind: 'monthly', day: w.mday, hour: w.hour, minute: w.minute },
   on_change: { kind: 'on_change', quiet_secs: Math.round(w.quiet * 60) },
 }[w.sched]);
+// Warning on the wizard's Review step for NAS folders that already hold files.
+function inUseWarning(list) {
+  if (!list || !list.length) return '';
+  const names = list.map(u => `<span class="mono">${esc(u.dest)}</span> (${fmtN(u.items)} item${u.items === 1 ? '' : 's'})`).join(', ');
+  return `<div class="banner"><span>${list.length === 1 ? 'This folder on the NAS already has files' : 'These folders on the NAS already have files'}: ${names}. If another computer or backup job uses ${list.length === 1 ? 'it' : 'them'}, the two will overwrite each other’s copies. Go back to step 2 and enter a subfolder (for example this computer’s name) to keep them apart. If ${list.length === 1 ? 'it holds' : 'they hold'} an earlier backup from this computer, you can continue.</span></div>`;
+}
 function wizard(suggested = '') {
   const w = { name: suggested, folders: [], dest_root: '', dest_base: '', sched: 'daily', hour: 2, minute: 0, hours: 6, minutes: 15, quiet: 2, mday: 1, days: [1, 2, 3, 4, 5, 6, 7], catch_up: true, max_gb: '', alert_days: '3', excludes: '' };
   const destOf = f => w.dest_base ? `${w.dest_base}/${base(f)}` : base(f);
@@ -495,7 +507,7 @@ function wizard(suggested = '') {
         ${w.sched === 'weekly' ? `<label>Days</label><div class="row">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n, i) => `<label style="margin:0"><input type="checkbox" style="width:auto;height:auto" data-day="${i + 1}" ${w.days.includes(i + 1) ? 'checked' : ''}> ${n}</label>`).join('')}</div>` : ''}
         <label style="margin-top:12px"><input id="catch" type="checkbox" style="width:auto;height:auto" ${w.catch_up ? 'checked' : ''}> Run at the next opportunity if the Mac was asleep</label>`,
       `<h1>A few options</h1><label>Skip files larger than (GB, blank for no limit)</label><input id="max" type="number" min="1" value="${esc(w.max_gb)}"><label>Alert me if there is no successful backup for this many days (blank for no alert)</label><input id="alertdays" type="number" min="1" value="${esc(w.alert_days)}">${excludeEditor(w.excludes)}<div class="card">Files you delete on this Mac stay on the NAS. The app lists them and nothing is removed until you confirm.</div>`,
-      `<h1>Ready to start</h1><label>Name</label><input id="name" value="${esc(w.name || w.folders.map(f => base(f)).join(', '))}"><div class="card">${w.folders.map(f => `<div class="mono">${esc(f)} → ${esc(destOf(f))}</div>`).join('')}<div class="sub" style="margin-top:6px">Destination: ${esc(w.dest_root)} · ${schedText(wizardSchedule(w))}</div></div><label><input id="first" type="checkbox" style="width:auto;height:auto" checked> Start the first backup now</label>`,
+      `<h1>Ready to start</h1><label>Name</label><input id="name" value="${esc(w.name || w.folders.map(f => base(f)).join(', '))}"><div class="card">${w.folders.map(f => `<div class="mono">${esc(f)} → ${esc(destOf(f))}</div>`).join('')}<div class="sub" style="margin-top:6px">Destination: ${esc(w.dest_root)} · ${schedText(wizardSchedule(w))}</div></div>${inUseWarning(w.inUse)}<label><input id="first" type="checkbox" style="width:auto;height:auto" checked> Start the first backup now</label>`,
     ][step];
     d.innerHTML = `<div class="steps">${names.map((n, i) => i === step ? `<b>${i + 1} ${n}</b>` : `<span>${i + 1} ${n}</span>`).join('<span>›</span>')}</div>${body}<div class="err">${esc(error)}</div>
       <div class="row" style="justify-content:flex-end;margin-top:16px"><button id="cancel">Cancel</button>${step ? '<button id="back">Back</button>' : ''}<button class="pri" id="next">${step === 4 ? 'Create job' : 'Continue'}</button></div>`;
@@ -535,6 +547,11 @@ function wizard(suggested = '') {
       try { const t = await call('check_destination', { path: w.dest_root }); if (!t.ready) { await call('init_destination', { path: w.dest_root }); } } catch (e) { error = String(e); }
     }
     if (error) return draw();
+    if (step === 3) {
+      // Before the review: does any chosen NAS folder already hold files? Another computer or job backing up into it
+      // would overwrite this job's copies, and the other way round.
+      try { w.inUse = await call('dest_folders_in_use', { path: w.dest_root, folders: w.folders.map(destOf) }); } catch { w.inUse = []; }
+    }
     if (step < 4) { step++; return draw(); }
     const schedule = wizardSchedule(w);
     const job = { id: 0, name: w.name || 'Backup', dest_root: w.dest_root, schedule, paused: false, catch_up: w.catch_up, exclude_names: parsePatterns(w.excludes), max_file_bytes: w.max_gb ? Math.round(+w.max_gb * 1e9) : null, alert_after_days: w.alert_days ? Math.max(1, Math.round(+w.alert_days)) : null,

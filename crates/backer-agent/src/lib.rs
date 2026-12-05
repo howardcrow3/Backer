@@ -603,7 +603,9 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "save_job" => {
                 let mut job: Job = serde_json::from_value(p.get("job").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
                 Destination::parse(&job.dest_root).map_err(es)?;
-                let id = agent.store().map_err(es)?.save_job(&mut job).map_err(es)?;
+                let store = agent.store().map_err(es)?;
+                job.check_no_shared_folders(&store.list_jobs().map_err(es)?).map_err(es)?;
+                let id = store.save_job(&mut job).map_err(es)?;
                 *agent.new_job_request.lock().unwrap() = None; // the user has set up a job, so any waiting request is done
                 Ok(json!({"job_id": id}))
             }
@@ -618,6 +620,17 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
                 c.reachable().map_err(|_| "not a folder".to_string())?;
                 c.init_marker().map_err(es)?;
                 Ok(json!({"ok": true}))
+            }
+            // Wizard, Review step: which of the new job's NAS folders already hold files, so the app can warn that
+            // another computer or job may be backing up there. Reads only; a folder that can't be listed is left out.
+            "dest_folders_in_use" => {
+                let root = p.get("path").and_then(Value::as_str).ok_or("path required")?;
+                let c = agent.open_dest(root);
+                let folders = p.get("folders").and_then(Value::as_array).ok_or("folders required")?;
+                Ok(Value::Array(folders.iter().filter_map(Value::as_str).filter_map(|f| {
+                    let n = c.list_dir(f).ok()?.len();
+                    (n > 0).then(|| json!({"dest": f, "items": n}))
+                }).collect()))
             }
             // Restore (app only; assistants cannot write to this computer).
             "browse_backup" => agent.browse_backup(need()?, p.get("path").and_then(Value::as_str).unwrap_or("")),
@@ -717,6 +730,39 @@ mod tests {
         assert_eq!(r["result"][0]["outcome"], "Removed");
         assert_eq!(r["result"][1]["outcome"], "NotListed");
         assert!(!t.dst.join("mac/src/b").exists() && t.dst.join("mac/src/a").exists());
+    }
+
+    #[test]
+    fn a_second_job_cannot_use_a_nas_folder_another_job_already_uses() {
+        let t = setup();
+        let ui = |m: &str, p: Value| handle_ui(&t.agent, &json!({"method": m, "params": p}));
+        let mut other = t.agent.store().unwrap().get_job(t.id).unwrap().unwrap();
+        other.id = 0;
+        other.name = "other".into();
+        other.folders[0].source = t.dst.parent().unwrap().join("elsewhere/src").to_string_lossy().into();
+        for dest in ["mac/src", "MAC/Src", "mac/src/inner", "mac"] {
+            other.folders[0].dest = dest.into();
+            let r = ui("save_job", json!({"job": other}));
+            assert_eq!(r["ok"], false, "{dest} overlaps mac/src");
+            assert!(r["error"].as_str().unwrap().contains("already used by the job"), "{r}");
+        }
+        other.folders[0].dest = "mac/src2".into();
+        assert_eq!(ui("save_job", json!({"job": other}))["ok"], true);
+        // Editing the first job (same id) is not a clash with itself.
+        let me = t.agent.store().unwrap().get_job(t.id).unwrap().unwrap();
+        assert_eq!(ui("save_job", json!({"job": me}))["ok"], true);
+    }
+
+    #[test]
+    fn the_wizard_is_told_which_nas_folders_already_hold_files() {
+        let t = setup();
+        let ui = |m: &str, p: Value| handle_ui(&t.agent, &json!({"method": m, "params": p}));
+        fs::create_dir_all(t.dst.join("Documents")).unwrap();
+        fs::write(t.dst.join("Documents/someone-elses.txt"), b"x").unwrap();
+        fs::create_dir_all(t.dst.join("Empty")).unwrap();
+        fs::write(t.dst.join("Empty/.backer-1-1.part"), b"x").unwrap(); // Backer's own temp files don't count
+        let r = ui("dest_folders_in_use", json!({"path": t.dst, "folders": ["Documents", "Empty", "Missing"]}));
+        assert_eq!(r["result"], json!([{"dest": "Documents", "items": 1}]));
     }
 
     #[test]
