@@ -4,7 +4,8 @@
 //! The app counts which features are opened, used and abandoned, keeps those counts in a small file on this
 //! computer, and at most once a day sends one summary. The summary has no install id, license key, email, name,
 //! file name or path: only the app version, OS, license state, feature ids from [`CATALOG`], whole numbers and a
-//! few fixed setting values. It is on by default with a first-run notice, and Settings can turn it off.
+//! few fixed setting values. It is always on (Howard, 2026-12-05: needed to run and improve Backer); the app says so
+//! in a first-run notice and in Settings. Because there is no off switch, the summary must stay strictly anonymous.
 //!
 //! Everything here is pure (no network, no files) so it can be tested; the app shell does the I/O.
 
@@ -154,16 +155,9 @@ pub struct Counts {
     pub abandoned: u32,
 }
 
-fn yes() -> bool {
-    true
-}
-
 /// What the app keeps on this computer between summaries (usage.json in Backer's data folder).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
-    /// The Settings switch. On by default.
-    #[serde(default = "yes")]
-    pub enabled: bool,
     /// The first-run notice was shown.
     #[serde(default)]
     pub notice_seen: bool,
@@ -187,14 +181,14 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        State { enabled: true, notice_seen: false, first_day: None, last_sent: None, runs_counted_to: None, counts: BTreeMap::new(), last_used: BTreeMap::new(), errors: BTreeMap::new() }
+        State { notice_seen: false, first_day: None, last_sent: None, runs_counted_to: None, counts: BTreeMap::new(), last_used: BTreeMap::new(), errors: BTreeMap::new() }
     }
 }
 
 impl State {
-    /// Counts one event. Unknown ids are ignored. Nothing is counted while the switch is off.
+    /// Counts one event. Unknown ids are ignored.
     pub fn mark(&mut self, id: &str, signal: Signal, today: &str) {
-        if !self.enabled || !known(id) {
+        if !known(id) {
             return;
         }
         let c = self.counts.entry(id.to_string()).or_default();
@@ -208,19 +202,9 @@ impl State {
         }
     }
 
-    /// Turning the switch off clears everything counted so far; turning it on starts fresh.
-    pub fn set_enabled(&mut self, on: bool) {
-        self.enabled = on;
-        if !on {
-            self.counts.clear();
-            self.last_used.clear();
-            self.errors.clear();
-        }
-    }
-
-    /// True when a summary is due: switched on and none sent today (UTC).
+    /// True when no summary was sent today (UTC).
     pub fn due(&self, today: &str) -> bool {
-        self.enabled && self.last_sent.as_deref() != Some(today)
+        self.last_sent.as_deref() != Some(today)
     }
 
     /// After the service accepted a summary (or refused it as malformed, so it is never retried in a loop).
@@ -425,17 +409,6 @@ mod tests {
     }
 
     #[test]
-    fn off_counts_nothing_and_clears() {
-        let mut s = State::default();
-        s.mark("backer.job.save", Signal::Used, "2026-12-05");
-        s.set_enabled(false);
-        assert!(s.counts.is_empty() && s.last_used.is_empty());
-        s.mark("backer.job.save", Signal::Used, "2026-12-05");
-        assert!(s.counts.is_empty());
-        assert!(!s.due("2026-12-05"));
-    }
-
-    #[test]
     fn once_a_day_and_old_dates_pruned() {
         let mut s = State::default();
         assert!(s.due("2026-12-05"));
@@ -472,8 +445,8 @@ mod tests {
     }
 
     #[test]
-    fn state_file_defaults_to_on() {
-        let s: State = serde_json::from_str("{}").unwrap();
-        assert!(s.enabled && !s.notice_seen);
+    fn state_file_from_an_earlier_build_still_loads() {
+        let s: State = serde_json::from_str(r#"{"enabled": false, "notice_seen": true}"#).unwrap();
+        assert!(s.notice_seen);
     }
 }

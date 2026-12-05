@@ -19,9 +19,10 @@ test('a screen is counted once per visit, not on every refresh', () => {
   assert.ok(calls.every(c => c[0] === 'usage_mark' && c[1].signal === 'opened'));
 });
 
-test('the Settings text says what is and is not sent', () => {
+test('the Settings text says what is and is not sent, with no off switch', () => {
   const { ui } = load();
   const h = ui.html();
-  assert.match(h, /Share anonymous usage statistics/);
+  assert.match(h, /Anonymous usage statistics/);
+  assert.doesNotMatch(h, /type="checkbox"/);
   assert.match(h, /Never your name, email, license key, files, folder names/);
 });

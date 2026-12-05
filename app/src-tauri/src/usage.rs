@@ -1,6 +1,6 @@
 //! Anonymous usage statistics: counts which features are used, and once a day sends one summary to the High Turtle
 //! usage service. What is counted and sent, and why nothing in it identifies anyone, is in
-//! `backer_license::usage`. On by default with a first-run notice; Settings turns it off.
+//! `backer_license::usage`. Always on; the first-run notice and Settings say so.
 
 use std::sync::Mutex;
 
@@ -57,16 +57,7 @@ pub fn usage_mark(feature: String, signal: String) {
 
 #[tauri::command]
 pub fn usage_status() -> serde_json::Value {
-    with(|s| (serde_json::json!({ "enabled": s.enabled, "notice_seen": s.notice_seen, "fields": crate::about::link_url("usage") }), false))
-}
-
-#[tauri::command]
-pub fn set_usage_enabled(on: bool) -> bool {
-    with(|s| {
-        s.set_enabled(on);
-        s.notice_seen = true;
-        (s.enabled, true)
-    })
+    with(|s| (serde_json::json!({ "notice_seen": s.notice_seen, "fields": crate::about::link_url("usage") }), false))
 }
 
 #[tauri::command]
