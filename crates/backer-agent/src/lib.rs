@@ -621,6 +621,17 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
                 c.init_marker().map_err(es)?;
                 Ok(json!({"ok": true}))
             }
+            // Wizard, Review step: which of the new job's NAS folders already hold files, so the app can warn that
+            // another computer or job may be backing up there. Reads only; a folder that can't be listed is left out.
+            "dest_folders_in_use" => {
+                let root = p.get("path").and_then(Value::as_str).ok_or("path required")?;
+                let c = agent.open_dest(root);
+                let folders = p.get("folders").and_then(Value::as_array).ok_or("folders required")?;
+                Ok(Value::Array(folders.iter().filter_map(Value::as_str).filter_map(|f| {
+                    let n = c.list_dir(f).ok()?.len();
+                    (n > 0).then(|| json!({"dest": f, "items": n}))
+                }).collect()))
+            }
             // Restore (app only; assistants cannot write to this computer).
             "browse_backup" => agent.browse_backup(need()?, p.get("path").and_then(Value::as_str).unwrap_or("")),
             "plan_restore" => agent.plan_restore(need()?, &p),
@@ -740,6 +751,18 @@ mod tests {
         // Editing the first job (same id) is not a clash with itself.
         let me = t.agent.store().unwrap().get_job(t.id).unwrap().unwrap();
         assert_eq!(ui("save_job", json!({"job": me}))["ok"], true);
+    }
+
+    #[test]
+    fn the_wizard_is_told_which_nas_folders_already_hold_files() {
+        let t = setup();
+        let ui = |m: &str, p: Value| handle_ui(&t.agent, &json!({"method": m, "params": p}));
+        fs::create_dir_all(t.dst.join("Documents")).unwrap();
+        fs::write(t.dst.join("Documents/someone-elses.txt"), b"x").unwrap();
+        fs::create_dir_all(t.dst.join("Empty")).unwrap();
+        fs::write(t.dst.join("Empty/.backer-1-1.part"), b"x").unwrap(); // Backer's own temp files don't count
+        let r = ui("dest_folders_in_use", json!({"path": t.dst, "folders": ["Documents", "Empty", "Missing"]}));
+        assert_eq!(r["result"], json!([{"dest": "Documents", "items": 1}]));
     }
 
     #[test]
