@@ -11,6 +11,7 @@
 pub mod activation;
 pub mod feedback;
 pub mod link;
+pub mod usage;
 
 use data_encoding::BASE32_NOPAD;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};

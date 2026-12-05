@@ -39,6 +39,7 @@ pub fn feedback_available() -> bool {
 
 #[tauri::command]
 pub async fn send_feedback(feedback: Feedback) -> Result<serde_json::Value, String> {
+    crate::usage::mark("backer.feedback.send", backer_license::usage::Signal::Used);
     let platform = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
     let payload = body(feedback.rating, &feedback.message, feedback.category.as_deref(), feedback.email.as_deref(), feedback.anonymous, env!("BACKER_VERSION"), platform)?;
     tauri::async_runtime::spawn_blocking(move || {

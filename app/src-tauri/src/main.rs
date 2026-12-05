@@ -13,7 +13,9 @@ mod about;
 mod autostart;
 mod feedback;
 mod tray_dot;
+mod usage;
 
+use backer_license::usage::Signal as usage_signal;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
@@ -85,7 +87,9 @@ fn call(method: &str, params: serde_json::Value) -> Result<serde_json::Value, St
 
 #[tauri::command]
 fn agent_call(method: String, params: serde_json::Value) -> Result<serde_json::Value, String> {
-    call(&method, params)
+    let r = call(&method, params);
+    usage::agent_call(&method, r.is_ok());
+    r
 }
 
 /// The JSON an AI assistant needs in its MCP settings to launch the bridge.
@@ -94,8 +98,10 @@ fn agent_call(method: String, params: serde_json::Value) -> Result<serde_json::V
 #[tauri::command]
 async fn save_text_file(app: tauri::AppHandle, name: String, text: String) -> Result<bool, String> {
     let Some(picked) = app.dialog().file().set_file_name(name).add_filter("CSV", &["csv"]).blocking_save_file() else {
+        usage::mark("backer.run.export_csv", usage_signal::Abandoned);
         return Ok(false);
     };
+    usage::mark("backer.run.export_csv", usage_signal::Used);
     let path = picked.into_path().map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| e.to_string())?;
     Ok(true)
@@ -107,6 +113,7 @@ fn open_purchase_page() -> Result<(), String> {
     if cfg!(feature = "mas") {
         return Err("Backer was bought in the Mac App Store.".into());
     }
+    usage::mark("backer.license.buy", usage_signal::Used);
     let url = backer_license::PURCHASE_URL.trim();
     if !url.starts_with("https://") {
         return Err("The store address is not set up in this build.".into());
@@ -324,6 +331,7 @@ async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
 #[cfg(feature = "direct")]
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
+    usage::mark("backer.update.install", usage_signal::Used);
     let up = app.updater().map_err(|e| e.to_string())?;
     let Some(update) = up.check().await.map_err(|e| format!("Could not check for updates: {e}"))? else {
         return Ok(());
@@ -380,6 +388,7 @@ fn login_item() -> &'static str {
 
 #[tauri::command]
 fn set_login_item(on: bool) -> Result<&'static str, String> {
+    usage::mark("backer.settings.login_item", usage_signal::Used);
     #[cfg(all(feature = "mas", target_os = "macos"))]
     {
         if !backer_agent::native::set_login_item(on) {
@@ -450,9 +459,10 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![agent_call, mcp_config, save_text_file, open_purchase_page, check_update, install_update, edition, remember_folders, login_item, set_login_item, feedback::feedback_available, feedback::send_feedback, about::app_info, about::open_link, about::open_data_folder])
+        .invoke_handler(tauri::generate_handler![agent_call, mcp_config, save_text_file, open_purchase_page, check_update, install_update, edition, remember_folders, login_item, set_login_item, feedback::feedback_available, feedback::send_feedback, usage::usage_mark, usage::usage_status, usage::usage_notice_seen, about::app_info, about::open_link, about::open_data_folder])
         .setup(|app| {
             ensure_agent();
+            usage::start();
             #[cfg(feature = "direct")]
             deep_link::setup(app);
             // Direct download: open at login with only the tray icon, so people can see Backer is running.
