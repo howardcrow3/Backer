@@ -20,6 +20,7 @@ pub fn link_url(which: &str) -> Option<&'static str> {
         "website" => "https://turtlebox.studio/backer/",
         "support" => "mailto:info@turtlebox.studio?subject=Backer%20support",
         "privacy" => "https://turtlebox.studio/privacy.html",
+        "usage" => "https://turtlebox.studio/privacy.html#usage",
         "account" if !cfg!(feature = "mas") => "https://turtlebox.studio/account",
         _ => return None,
     })
@@ -34,6 +35,7 @@ pub fn open_link(which: String) -> Result<(), String> {
 /// Shows the folder that holds Backer's settings, history and service log.
 #[tauri::command]
 pub fn open_data_folder() -> Result<(), String> {
+    crate::usage::mark("backer.about.data_folder", backer_license::usage::Signal::Used);
     let dir = crate::data_folder();
     #[cfg(all(feature = "mas", target_os = "macos"))]
     return if backer_agent::native::open_path(&dir.display().to_string()) { Ok(()) } else { Err("Finder could not open the folder.".into()) };
