@@ -156,7 +156,7 @@ pub struct Counts {
 }
 
 /// What the app keeps on this computer between summaries (usage.json in Backer's data folder).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct State {
     /// The user accepted the terms (first-run step). Nothing is sent before this.
     #[serde(default)]
@@ -177,12 +177,6 @@ pub struct State {
     pub last_used: BTreeMap<String, String>,
     #[serde(default)]
     pub errors: BTreeMap<String, u32>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        State { notice_seen: false, first_day: None, last_sent: None, runs_counted_to: None, counts: BTreeMap::new(), last_used: BTreeMap::new(), errors: BTreeMap::new() }
-    }
 }
 
 impl State {
