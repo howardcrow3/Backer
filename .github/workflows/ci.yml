@@ -170,7 +170,7 @@ jobs:
           else codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$B"; fi
       - run: cargo install tauri-cli --version "^2" --locked
       - run: cd app/src-tauri && cargo tauri icon ../icon-source.png
-      - run: cd app/src-tauri && cargo test tray_dot
+      - run: cd app/src-tauri && cargo test -- tray_dot autostart
       - name: Build the app (and notarize when signed)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
