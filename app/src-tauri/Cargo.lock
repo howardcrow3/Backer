@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "backer-app"
-version = "0.9.7"
+version = "1.0.0"
 dependencies = [
  "backer-agent",
  "backer-license",
