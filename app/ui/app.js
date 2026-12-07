@@ -428,11 +428,23 @@ async function wireLogin() {
   cb.onchange = async () => { try { show(await T.core.invoke('set_login_item', { on: cb.checked })); } catch (e) { cb.checked = !cb.checked; toast(String((e && e.message) || e), true); } };
 }
 
+// Settings, Database backups (dbbackup.js). A chosen folder is remembered so the Mac App Store edition can reopen it.
+function wireDbBackup() {
+  dbBackupUi.wire({
+    call,
+    pickFolder: async () => { const p = await T.dialog.open({ directory: true }); if (!p) return null; await T.core.invoke('remember_folders', { paths: [p] }); return p; },
+    rerender: renderSettings,
+    toast,
+  });
+}
+
 async function renderSettings() {
   await editionReady;
   if (STORE) {
     const lic = await call('license_status');
-    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div>${usageUi.html()}${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
+    const dbb = await call('db_backup_status').catch(() => null);
+    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div>${dbBackupUi.html(dbb)}${usageUi.html()}${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
+    wireDbBackup();
     const cb = $('#loginitem'), note = $('#loginnote');
     const show = st => { cb.checked = st === 'on' || st === 'approval'; note.textContent = st === 'approval' ? 'Allow Backer in System Settings, General, Login Items.' : ''; };
     try { show(await T.core.invoke('login_item')); } catch { cb.disabled = true; }
@@ -443,7 +455,8 @@ async function renderSettings() {
   const clients = await call('list_mcp_clients');
   const cfg = await T.core.invoke('mcp_config').catch(() => '');
   const lic = await call('license_status');
-  $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-updates">Updates</h2><div class="card">Backer ${esc(await appVersion())}</div><div class="row"><button data-checkupdate>Check for updates</button></div>${loginHtml()}${usageUi.html()}<h2 id="s-assistants">AI assistants (MCP)</h2>
+  const dbb = await call('db_backup_status').catch(() => null);
+  $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-updates">Updates</h2><div class="card">Backer ${esc(await appVersion())}</div><div class="row"><button data-checkupdate>Check for updates</button></div>${loginHtml()}${dbBackupUi.html(dbb)}${usageUi.html()}<h2 id="s-assistants">AI assistants (MCP)</h2>
     <div class="sub">Approved assistants can see jobs, run them, pause them, change schedules and delete a whole job (they must give its exact name), and ask you to set up a new job (you choose the folders, NAS and times). They cannot delete files from the NAS, or choose or change folders or destinations.</div>
     ${clients.length ? `<table><thead><tr><th>Program</th><th>Status</th><th>Last used</th><th></th></tr></thead><tbody>${clients.map(c => `<tr><td>${esc(c.client.name)}<div class="mono" style="color:var(--ink-muted)">${esc(c.identity.slice(0, 60))}</div></td><td>${c.client.approved ? '<span class="pill ok">Approved</span>' : '<span class="pill warn">Waiting for you</span>'}</td><td>${fmtTime(c.client.last_used)}</td>
       <td style="text-align:right">${c.client.approved ? '' : `<button class="pri" data-approve="${esc(c.identity)}">Allow</button> `}<button data-revoke="${esc(c.identity)}">${c.client.approved ? 'Revoke' : 'Deny'}</button></td></tr>`).join('')}</tbody></table>` : '<div class="card">No assistant has tried to connect.</div>'}
@@ -453,6 +466,7 @@ async function renderSettings() {
     <button id="copycfg">Copy</button>
     ${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
   wireLogin();
+  wireDbBackup();
   usageUi.wire();
   const cb = $('#copycfg'); if (cb) cb.onclick = async () => { usageUi.mark('backer.mcp.config', 'used'); try { await navigator.clipboard.writeText(cfg); toast('Copied.'); } catch { toast('Select the text and copy it.', true); } };
 }
