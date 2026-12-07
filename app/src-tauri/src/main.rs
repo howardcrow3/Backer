@@ -12,6 +12,8 @@ mod about;
 #[cfg(feature = "direct")]
 mod autostart;
 mod feedback;
+#[cfg(feature = "direct")]
+mod old_id;
 mod tray_dot;
 mod usage;
 
@@ -439,6 +441,9 @@ fn replaced_on_disk() -> bool {
 fn main() {
     #[cfg(feature = "direct")]
     STARTED_AS.get_or_init(own_identity);
+    // Before any window exists: bring the theme choice over from the pre-1.0 bundle ID.
+    #[cfg(feature = "direct")]
+    old_id::migrate();
     let builder = tauri::Builder::default();
     #[cfg(feature = "direct")]
     let builder = builder

@@ -12,7 +12,11 @@ pub const HIDDEN_ARG: &str = "--hidden";
 /// Present in the data folder when the user turned the login start off.
 pub const OFF_MARKER: &str = "login-start-off";
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub const MAC_LABEL: &str = "com.backer.app.login";
+pub const MAC_LABEL: &str = "studio.turtlebox.backer.login";
+/// The label used before 1.0.0, when the app's bundle ID was com.backer.app. Its file is removed so upgraded
+/// installs don't start twice at login.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const OLD_MAC_LABELS: &[&str] = &["com.backer.app.login"];
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const WIN_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -80,12 +84,26 @@ pub fn windows_run_value(exe: &Path) -> String {
 
 #[cfg(target_os = "macos")]
 fn plist_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(format!("Library/LaunchAgents/{MAC_LABEL}.plist"))
+    label_plist_path(MAC_LABEL)
+}
+
+#[cfg(target_os = "macos")]
+fn label_plist_path(label: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(format!("Library/LaunchAgents/{label}.plist"))
+}
+
+/// Remove login starts written under an earlier label. Only read at the next login, so deleting the file is enough.
+#[cfg(target_os = "macos")]
+fn remove_old_labels() {
+    for label in OLD_MAC_LABELS {
+        let _ = std::fs::remove_file(label_plist_path(label));
+    }
 }
 
 /// Write the registration for this program file. It is only read at the next login (nothing is started now).
 #[cfg(target_os = "macos")]
 pub fn register(exe: &Path) -> Result<(), String> {
+    remove_old_labels();
     let path = plist_path();
     let plist = mac_plist(exe);
     if std::fs::read_to_string(&path).is_ok_and(|old| old == plist) {
@@ -97,6 +115,7 @@ pub fn register(exe: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 pub fn unregister() -> Result<(), String> {
+    remove_old_labels();
     match std::fs::remove_file(plist_path()) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
         _ => Ok(()),
@@ -209,7 +228,8 @@ mod tests {
     #[test]
     fn plist_starts_the_app_hidden() {
         let p = mac_plist(&PathBuf::from("/Applications/Backer & Co.app/Contents/MacOS/Backer"));
-        assert!(p.contains("<string>com.backer.app.login</string>"));
+        assert!(p.contains("<string>studio.turtlebox.backer.login</string>"));
+        assert!(!OLD_MAC_LABELS.contains(&MAC_LABEL), "the current label must never be removed as an old one");
         assert!(p.contains("<string>/Applications/Backer &amp; Co.app/Contents/MacOS/Backer</string><string>--hidden</string>"));
         assert!(p.contains("<key>RunAtLoad</key><true/>"));
         assert!(!p.contains("KeepAlive"), "quitting from the tray must stay quit");
