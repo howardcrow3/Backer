@@ -56,12 +56,12 @@ Backer costs $4.99, once, after a free 14-day trial. More at [turtlebox.studio/b
 ## Download
 
 <!-- latest-build:start -->
-**Latest build: [v0.9.7](https://github.com/howardcrow3/Backer/releases/tag/v0.9.7)** (2026-12-05)
+**Latest build: [v1.0.0](https://github.com/howardcrow3/Backer/releases/tag/v1.0.0)** (2026-12-07)
 
 | Platform | Download |
 |---|---|
-| macOS, Apple silicon | [Backer_0.9.7_aarch64.dmg](https://github.com/howardcrow3/Backer/releases/download/v0.9.7/Backer_0.9.7_aarch64.dmg) |
-| Windows 10/11, 64-bit | [Backer_0.9.7_x64_en-US.msi](https://github.com/howardcrow3/Backer/releases/download/v0.9.7/Backer_0.9.7_x64_en-US.msi) |
+| macOS, Apple silicon | [Backer_1.0.0_aarch64.dmg](https://github.com/howardcrow3/Backer/releases/download/v1.0.0/Backer_1.0.0_aarch64.dmg) |
+| Windows 10/11, 64-bit | [Backer_1.0.0_x64_en-US.msi](https://github.com/howardcrow3/Backer/releases/download/v1.0.0/Backer_1.0.0_x64_en-US.msi) |
 
 The Mac build is ad hoc signed, not notarized: right-click the app, choose Open, then Open again. The Windows MSI is unsigned: if SmartScreen warns, choose More info, then Run anyway. Older builds are on the [releases page](https://github.com/howardcrow3/Backer/releases).
 <!-- latest-build:end -->
