@@ -57,6 +57,15 @@ impl Store {
     pub fn open_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory().map_err(se)?)
     }
+    /// Write a complete, consistent copy of the state database to `dest` (which must not exist) with
+    /// `VACUUM INTO`. Used by Backer's own scheduled database backups.
+    pub fn snapshot_to(&self, dest: &Path) -> Result<()> {
+        if dest.exists() {
+            return Err(Error::Store(format!("{} already exists", dest.display())));
+        }
+        self.conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().to_string()]).map_err(se)?;
+        Ok(())
+    }
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA).map_err(se)?;
         // Databases from before v0.4 have a run_log without timestamps and sizes.
@@ -383,6 +392,18 @@ mod tests {
 
     fn abs(p: &str) -> String {
         if cfg!(windows) { format!("C:{}", p.replace('/', "\\")) } else { p.to_string() }
+    }
+
+    #[test]
+    fn snapshot_copies_the_state_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("state.sqlite")).unwrap();
+        let id = s.save_job(&mut job()).unwrap();
+        let copy = dir.path().join("copy.sqlite");
+        s.snapshot_to(&copy).unwrap();
+        let back = Store::open(&copy).unwrap();
+        assert_eq!(back.list_jobs().unwrap().iter().map(|j| j.id).collect::<Vec<_>>(), vec![id]);
+        assert!(s.snapshot_to(&copy).is_err());
     }
 
     fn job() -> Job {

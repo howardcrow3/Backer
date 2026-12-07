@@ -2,6 +2,7 @@
 pub mod approvals;
 pub mod bookmarks;
 pub mod bridge;
+pub mod db_backup;
 pub mod integrity;
 pub mod ipc;
 pub mod licensing;
@@ -235,6 +236,8 @@ impl Agent {
     pub fn tick(self: &Arc<Self>, now: Timestamp) -> Result<Vec<JobId>> {
         // Before the licence gate: an expired licence is one way a schedule fails silently.
         let _ = self.check_missed_backups(now.as_second());
+        // Backer's own state database, on its own schedule. Runs in every licence state.
+        let _ = self.db_backup_tick(now);
         // Checking the NAS copies only reads, so it keeps going after the trial ends.
         self.verify_tick(now)?;
         if !self.licensing.may_back_up(now.as_second()) {
@@ -593,6 +596,9 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "set_verify_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_verify_schedule(need()?, s)),
             // Settings, About: which agent the app is talking to, so a mismatched one (left over from an older install) shows.
             "agent_info" => Ok(agent_info(agent)),
+            "db_backup_status" => Ok(agent.db_backup_status(now_ts())),
+            "set_db_backup_settings" => agent.set_db_backup_settings(p.get("settings").cloned().unwrap_or(Value::Null), now_ts()),
+            "db_back_up_now" => agent.db_back_up_now(now_ts()),
             "agent_matches" => {
                 let exe = p.get("exe").and_then(Value::as_str).ok_or("exe required")?;
                 Ok(json!({"current": runs_program(RUNNING_EXE.get_or_init(running_exe).as_ref(), Path::new(exe))}))
