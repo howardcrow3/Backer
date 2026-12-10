@@ -404,3 +404,37 @@ jobs:
           aws s3 cp "$DMG" "s3://$BUCKET/backer/download/Backer-macOS-arm64.dmg" --cache-control "no-cache"
           aws s3 cp "$WIN" "s3://$BUCKET/backer/download/Backer-Windows-x64.msi" --cache-control "no-cache"
           aws s3 cp latest.json "s3://$BUCKET/backer/latest.json" --cache-control "no-cache" --content-type application/json
+      - name: Download host configured?
+        # The download buttons on turtlebox.studio serve Backer from dl.turtlebox.studio (our own domain, which Google Ads
+        # asks for). Set up by the highturtle workflow "Download hosting setup"; the variables come from its summary.
+        env:
+          DL_ROLE: ${{ vars.DOWNLOAD_ROLE_ARN }}
+          DL_BUCKET: ${{ vars.DOWNLOAD_BUCKET }}
+        run: |
+          if [ -z "$DL_ROLE" ] || [ -z "$DL_BUCKET" ]; then echo "::warning::DOWNLOAD_ROLE_ARN / DOWNLOAD_BUCKET not set; the website keeps serving the previous installers."; echo "DL=0" >> "$GITHUB_ENV"; exit 0; fi
+          echo "DL=1" >> "$GITHUB_ENV"
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: env.DL == '1'
+        with:
+          role-to-assume: ${{ vars.DOWNLOAD_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Upload the installers to dl.turtlebox.studio
+        if: env.DL == '1'
+        env:
+          DL_BUCKET: ${{ vars.DOWNLOAD_BUCKET }}
+          DL_DIST: ${{ vars.DOWNLOAD_DISTRIBUTION_ID }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.release_tag || github.ref_name }}"; V="${TAG#v}"
+          DMG=$(ls dist/*.dmg | head -1); MSI=$(ls dist/*.msi | head -1)
+          up() { aws s3 cp "$1" "s3://$DL_BUCKET/backer/$2" --no-progress --content-type "$3" --cache-control "$4"; }
+          # A versioned copy that never changes, then the fixed names the website links to.
+          up "$DMG" "releases/$V/$(basename "$DMG")" application/x-apple-diskimage "public, max-age=31536000, immutable"
+          up "$MSI" "releases/$V/$(basename "$MSI")" application/octet-stream "public, max-age=31536000, immutable"
+          up "$DMG" latest/Backer-macOS-arm64.dmg application/x-apple-diskimage "public, max-age=300"
+          up "$MSI" latest/Backer-Windows-x64.msi application/octet-stream "public, max-age=300"
+          # The page shows the current version from latest.json.
+          [ -f latest.json ] || jq -n --arg v "$V" '{version:$v}' > latest.json
+          aws s3 cp latest.json "s3://$DL_BUCKET/backer/latest.json" --content-type application/json --cache-control "no-cache, max-age=60"
+          if [ -n "$DL_DIST" ]; then aws cloudfront create-invalidation --distribution-id "$DL_DIST" --paths '/backer/latest*' >/dev/null; fi
+          echo "::notice title=Downloads::https://dl.turtlebox.studio/backer/latest/ now serves Backer $V"
