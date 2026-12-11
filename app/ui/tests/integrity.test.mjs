@@ -72,3 +72,68 @@ test('a failed check shows why instead of a clean result', () => {
   assert.match(h, /destination not ready: marker missing/);
   assert.doesNotMatch(h, /All intact/);
 });
+
+// ---- Backup health on the Jobs page, the Integrity column, and the job page panel's seal and history.
+const NOW = 100 * 86400;
+const entry = (id, name, g) => ({ job: { id, name }, integrity: job(g) });
+const okLast = (files, started = NOW - 86400) => ({ status: 'ok', started, trigger: 'schedule', report: report({ ok: files, checked: files, total: files }) });
+
+test('the weekly default shows as "Every week", not as a custom schedule', () => {
+  assert.equal(ui.choiceOf({ kind: 'weekly', days: [7], hour: 3, minute: 0 }), 'weekly');
+});
+
+test('how long ago reads in days and weeks', () => {
+  assert.equal(ui.ago(NOW - 100, NOW), 'today');
+  assert.equal(ui.ago(NOW - 86400, NOW), 'yesterday');
+  assert.equal(ui.ago(NOW - 4 * 86400, NOW), '4 days ago');
+  assert.equal(ui.ago(NOW - 21 * 86400, NOW), '3 weeks ago');
+});
+
+test('each job gets one state, and checks turned off before the first one read as Off', () => {
+  assert.equal(ui.stateOf(job({ schedule: { kind: 'weekly', days: [7], hour: 3, minute: 0 } })), 'never');
+  assert.equal(ui.stateOf(job()), 'off');
+  assert.equal(ui.stateOf(job({ running: true })), 'running');
+  assert.equal(ui.stateOf(job({ last: okLast(5) })), 'ok');
+  assert.match(ui.cell(entry(1, 'a', { last: okLast(5, NOW - 2 * 86400) })), /Intact/);
+  assert.match(ui.cell(entry(1, 'a', {})), /Off/);
+});
+
+test('all jobs intact: the health panel adds up the files and shows the gold seal', () => {
+  const h = ui.health([entry(1, 'Photos', { last: okLast(100) }), entry(2, 'Docs', { last: okLast(23) })], NOW);
+  assert.match(h, /st-ok/);
+  assert.match(h, /seal s-ok/);
+  assert.match(h, /All 2 backups are intact/);
+  assert.match(h, /123 files read back/);
+  assert.match(h, /yesterday/);
+});
+
+test('problems win over everything else and lead to the job', () => {
+  const bad = { status: 'problems', started: NOW, trigger: 'schedule', report: report({ ok: 6, damaged_total: 3, missing_total: 1 }) };
+  const h = ui.health([entry(1, 'Photos', { last: okLast(100) }), entry(9, 'Tax <docs>', { last: bad }), entry(3, 'X', { running: true })], NOW);
+  assert.match(h, /st-problems/);
+  assert.match(h, /4 copies on your NAS have a problem/);
+  assert.match(h, /Tax &lt;docs&gt;/);
+  assert.match(h, /data-open="9"/);
+});
+
+test('nothing checked yet says when the first check is', () => {
+  const h = ui.health([entry(1, 'Photos', { schedule: { kind: 'weekly', days: [7], hour: 3, minute: 0 }, next: 12345 })], NOW);
+  assert.match(h, /have not been checked yet/);
+  assert.match(h, /First check/);
+  assert.match(h, /T12345/);
+  assert.equal(ui.health([], NOW), '');
+});
+
+test('the job panel shows its figures and the history of checks, oldest first', () => {
+  const hist = [okLast(10, 30), { status: 'problems', started: 20, report: report({ damaged_total: 1 }) }, { status: 'cancelled', started: 10, report: report() }];
+  const h = ui.card(job({ last: hist[0] }), 1, hist);
+  assert.match(h, /Files intact/);
+  assert.match(h, /Last 3 checks/);
+  assert.ok(h.indexOf('d-cancelled') < h.indexOf('d-problems') && h.indexOf('d-problems') < h.indexOf('d-ok'));
+});
+
+test('a running check draws a progress ring the live updater can fill', () => {
+  const h = ui.card(job({ running: true }), 2);
+  assert.match(h, /data-iring/);
+  assert.match(h, /data-ipct>0%/);
+});

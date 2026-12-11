@@ -296,10 +296,12 @@ impl Store {
     pub fn prune_verifications(&self, keep: u32) -> Result<usize> {
         self.conn.execute("DELETE FROM verifications WHERE status<>'running' AND (SELECT COUNT(*) FROM verifications v2 WHERE v2.job_id=verifications.job_id AND v2.id>verifications.id) >= ?1", [keep]).map_err(se)
     }
-    /// How often a job's NAS copies are checked. `Manual` (the default) means only when the user asks.
+    /// How often a job's NAS copies are checked. A job with no saved choice gets [`Schedule::default_verify`] (weekly),
+    /// which also covers jobs made before weekly became the default: their user never picked anything. A saved
+    /// `Manual` ("Never" in the app) is the user turning checks off on purpose, and is kept.
     pub fn verify_schedule(&self, job_id: JobId) -> Result<Schedule> {
         let s: Option<String> = self.conn.query_row("SELECT schedule FROM verify_schedules WHERE job_id=?1", [job_id], |r| r.get(0)).optional().map_err(se)?;
-        Ok(s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Schedule::Manual))
+        Ok(s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(Schedule::default_verify))
     }
     pub fn set_verify_schedule(&self, job_id: JobId, s: &Schedule) -> Result<()> {
         let j = serde_json::to_string(s).map_err(|e| Error::Store(e.to_string()))?;
@@ -409,6 +411,19 @@ mod tests {
     fn job() -> Job {
         Job { id: 0, name: "t".into(), folders: vec![FolderPair { source: abs("/a"), dest: "mac/a".into() }],
             dest_root: "/Volumes/x".into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None }
+    }
+
+    #[test]
+    fn integrity_checks_are_weekly_unless_the_user_turned_them_off() {
+        let s = Store::open_memory().unwrap();
+        let a = s.save_job(&mut job()).unwrap();
+        let b = s.save_job(&mut job()).unwrap();
+        // Never chosen (a new job, or one made before weekly was the default): weekly, Sundays at 3 AM.
+        assert_eq!(s.verify_schedule(a).unwrap(), Schedule::Weekly { days: vec![7], hour: 3, minute: 0 });
+        // "Never" picked on purpose is kept.
+        s.set_verify_schedule(b, &Schedule::Manual).unwrap();
+        assert_eq!(s.verify_schedule(b).unwrap(), Schedule::Manual);
+        assert_eq!(s.verify_schedule(a).unwrap(), Schedule::default_verify());
     }
 
     #[test]

@@ -61,6 +61,12 @@ impl Schedule {
     pub const MAX_EVERY_MINUTES: u32 = 1440;
     pub const MIN_QUIET_SECS: u32 = 30;
     pub const MAX_QUIET_SECS: u32 = 3600;
+
+    /// How often a job's NAS copies are checked until the user picks something else: every Sunday at 3 AM local time.
+    /// Same slot as the app's "Every week" choice, so it shows as that option and not as "Custom".
+    pub fn default_verify() -> Schedule {
+        Schedule::Weekly { days: vec![7], hour: 3, minute: 0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -169,3 +169,52 @@ table.num-table{margin-top:0}
 .fb-cats{flex-wrap:wrap;margin:4px 0 12px}
 .fb-cat{display:flex;align-items:center;gap:6px;cursor:pointer}
 table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;height:auto}table.about td{word-break:break-word}table.about td.mono button{margin-left:6px}
+
+/* Backup integrity: the seal, the panel at the top of a job, and Backup health on the Jobs page.
+   Gold disc and check = every copy matched, danger = problems found, hollow = stopped or could not finish,
+   dashed = not checked yet. The left edge and a soft wash carry the same state across the card. */
+.seal{flex:none;display:block;overflow:visible}
+.seal .ring{fill:none;stroke:var(--accent);stroke-width:1.5;opacity:.6}
+.seal .disc{fill:var(--accent)}
+.seal .g{fill:none;stroke:var(--on-accent);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.seal .gd{fill:var(--on-accent)}
+.seal.s-problems .ring{stroke:var(--danger)}.seal.s-problems .disc{fill:var(--danger)}
+.seal.s-problems .g{stroke:var(--paper)}.seal.s-problems .gd{fill:var(--paper)}
+.seal.s-failed .ring,.seal.s-cancelled .ring,.seal.s-off .ring,.seal.s-never .ring{stroke:var(--control);opacity:1}
+.seal.s-failed .disc,.seal.s-cancelled .disc,.seal.s-off .disc{fill:none;stroke:var(--control);stroke-width:1.5}
+.seal.s-never .ring{stroke-dasharray:3 4}.seal.s-never .disc{fill:var(--accent-soft)}
+.seal.s-failed .g,.seal.s-cancelled .g,.seal.s-off .g,.seal.s-never .g{stroke:var(--ink)}
+.seal .track{fill:none;stroke:var(--line);stroke-width:4}
+.seal .arc{fill:none;stroke:var(--accent);stroke-width:4;stroke-linecap:round;transition:stroke-dashoffset .6s}
+.seal .pct{font:600 11px var(--sans);fill:var(--ink);text-anchor:middle;font-variant-numeric:tabular-nums}
+
+.ihero,.health{position:relative;overflow:hidden;padding:16px 20px 16px 22px;border-radius:var(--r-lg);margin:12px 0}
+.ihero::before,.health::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--accent)}
+.st-problems::before{background:var(--danger)}
+.st-failed::before,.st-cancelled::before,.st-never::before,.st-off::before{background:var(--control)}
+.ihero.st-ok,.health.st-ok{background:linear-gradient(100deg,var(--accent-soft),var(--surface) 60%)}
+.ihero.st-running,.health.st-running{background:linear-gradient(100deg,color-mix(in srgb,var(--accent-soft) 55%,var(--surface)),var(--surface) 60%)}
+.ihero.st-problems,.health.st-problems{background:linear-gradient(100deg,color-mix(in srgb,var(--danger) 14%,var(--surface)),var(--surface) 60%);border-color:color-mix(in srgb,var(--danger) 45%,var(--line))}
+.ih-top,.health{display:flex;align-items:center;gap:18px}
+.ih-main{flex:1;min-width:0}
+.ih-head{font:600 18px/1.3 var(--sans);letter-spacing:-.02em;color:var(--ink);margin:1px 0 4px}
+.st-problems .ih-head{color:var(--danger)}
+.ih-line{margin-top:4px;color:var(--body)}
+.ih-figs{display:flex;gap:28px;flex:none;padding-left:8px}
+.ih-figs>div{display:flex;flex-direction:column}
+.ih-figs .fig{font:600 22px/1.25 var(--sans);letter-spacing:-.03em;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ih-figs .fig small{font-size:13px;font-weight:500;color:var(--muted);letter-spacing:0}
+.ih-figs .fig.sm{font-size:14px;line-height:1.9;letter-spacing:-.01em}
+.ih-figs .fig.er{color:var(--danger)}
+.ih-foot{display:flex;align-items:center;gap:24px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.ih-ctl{flex:1}.ih-ctl select{width:auto}
+.ih-hist{display:flex;align-items:center;gap:10px;flex:none}
+.dots{display:inline-flex;gap:5px}
+.dots i{width:10px;height:10px;border-radius:50%;box-sizing:border-box;background:var(--accent)}
+.dots i.d-problems{background:var(--danger)}
+.dots i.d-failed,.dots i.d-cancelled{background:transparent;border:1.5px solid var(--control)}
+.ih-about{margin:10px 0 0}
+.health .h-act{flex:none}
+@media (max-width:900px){.ih-figs{display:none}.ih-foot{flex-wrap:wrap}}
+.ih-when{margin:4px 0 0}
+td.nw{white-space:nowrap}
