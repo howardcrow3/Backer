@@ -88,7 +88,7 @@ A Mac App Store edition is in progress: paid up front, no trial, updated by the 
 
 Nothing can use it until you add it to an assistant and then allow that assistant under Settings, AI assistants. Assistants launch `backer-agent mcp-bridge` (Settings, "Connect an assistant" shows the exact JSON). The bridge only copies JSON-RPC lines between stdio and the service. The service identifies the program that launched the bridge (macOS: its code-signing requirement) and answers only after you allow it in the app.
 
-An approved assistant has twelve tools: `list_jobs`, `get_job`, `list_runs`, `get_run_summary`, `get_run_log`, `test_connection`, `run_job`, `set_schedule`, `pause_job`, `resume_job`, `delete_job` (it must give the job's exact name, and NAS files are never touched) and `create_job` (it only asks you to set one up; you choose the folders, NAS and times). It cannot delete files from the NAS or choose folders or destinations. `crates/backer-agent/tests/bridge_e2e.rs` runs a real service and a real bridge end to end.
+An approved assistant has thirteen tools: `list_jobs`, `get_job`, `list_runs`, `get_run_summary`, `get_run_log`, `test_connection`, `run_job`, `set_schedule`, `pause_job`, `resume_job`, `delete_job` (it must give the job's exact name, and NAS files are never touched) `create_job` (it only asks you to set one up; you choose the folders, NAS and times) and `backup_health` (the weekly report as it stands: "am I backed up?"). It cannot delete files from the NAS or choose folders or destinations. `crates/backer-agent/tests/bridge_e2e.rs` runs a real service and a real bridge end to end.
 
 ## Build from source
 

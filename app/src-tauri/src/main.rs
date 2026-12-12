@@ -484,11 +484,14 @@ fn main() {
             if backer_agent::native::launched_as_login_item() {
                 hide_main(app.handle());
             }
+            // First line: the weekly report's short form ("Backer: Protected, checked 2 days ago"). Not clickable.
+            let status = MenuItem::with_id(app, "status", "Backer", false, None::<&str>)?;
+            let top = PredefinedMenuItem::separator(app)?;
             let open = MenuItem::with_id(app, "open", "Open Backer", true, None::<&str>)?;
             let run = MenuItem::with_id(app, "run_all", "Run all now", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Backer and stop backups…", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&open, &run, &sep, &quit])?;
+            let menu = Menu::with_items(app, &[&status, &top, &open, &run, &sep, &quit])?;
             let base = app.default_window_icon().unwrap().clone();
             let (rgba, iw, ih) = (base.rgba().to_vec(), base.width(), base.height());
             TrayIconBuilder::with_id("main")
@@ -515,7 +518,13 @@ fn main() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut shown = None;
+                let mut line = String::new();
                 loop {
+                    let l = call("health_report", serde_json::json!({})).map(|r| tray_dot::menu_line(&r)).unwrap_or_else(|_| "Backer".into());
+                    if l != line {
+                        let _ = status.set_text(&l);
+                        line = l;
+                    }
                     let h = call("list_jobs", serde_json::json!({})).map(|j| tray_dot::health_of(&j)).unwrap_or(tray_dot::Health::None);
                     if shown != Some(h) {
                         if let Some(tray) = handle.tray_by_id("main") {

@@ -59,6 +59,7 @@ pub const CATALOG: &[&str] = &[
     "backer.integrity.schedule",
     "backer.restore_test.run",
     "backer.restore_test.schedule",
+    "backer.health_report.toggle",
     // License
     "backer.license.activate",
     "backer.license.deactivate",
@@ -133,6 +134,7 @@ pub fn agent_method(method: &str) -> Option<(&'static str, Signal)> {
         "start_restore_test" => ("backer.restore_test.run", Used),
         "cancel_restore_test" => ("backer.restore_test.run", Abandoned),
         "set_restore_test_schedule" => ("backer.restore_test.schedule", Used),
+        "set_health_report" => ("backer.health_report.toggle", Used),
         "set_license_key" => ("backer.license.activate", Used),
         "deactivate_license" => ("backer.license.deactivate", Used),
         "retry_activation" => ("backer.license.retry", Used),
@@ -376,12 +378,13 @@ mod tests {
 
     #[test]
     fn every_mapped_agent_call_is_in_the_catalog() {
-        for m in ["save_job", "run_job", "cancel_restore", "nas_browse", "dismiss_new_job_request", "set_verify_schedule", "start_restore_test", "set_restore_test_schedule"] {
+        for m in ["save_job", "run_job", "cancel_restore", "nas_browse", "dismiss_new_job_request", "set_verify_schedule", "start_restore_test", "set_restore_test_schedule", "set_health_report"] {
             let (id, _) = agent_method(m).unwrap();
             assert!(known(id), "{id}");
         }
         assert!(agent_method("list_jobs").is_none());
         assert!(agent_method("license_status").is_none());
+        assert!(agent_method("health_report").is_none(), "the Jobs page polls it");
     }
 
     #[test]
