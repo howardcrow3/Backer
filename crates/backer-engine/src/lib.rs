@@ -10,6 +10,8 @@ use std::time::Instant;
 use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
+pub mod photos;
+
 pub const DEFAULT_EXCLUDES: &[&str] = &[".DS_Store", ".localized", ".Trashes", ".fseventsd", ".Spotlight-V100", ".TemporaryItems",
     "Thumbs.db", "desktop.ini", "$RECYCLE.BIN", "System Volume Information"];
 
@@ -197,6 +199,16 @@ pub fn run_job_as(
                 }
             };
             if !entry.file_type().is_file() {
+                if entry.file_type().is_dir() && photos::is_library(entry.path()) {
+                    // With Optimize Mac Storage the originals stay in iCloud, so the library backs up only the small versions.
+                    if let Ok(Some(c)) = photos::check_library(entry.path()) {
+                        if c.icloud_only > 0 {
+                            stats.warnings += 1;
+                            fs.issues += 1;
+                            lg.ev("warning", &entry.path().display().to_string(), Some(&photos::warning_text(c.icloud_only)), None)?;
+                        }
+                    }
+                }
                 if !entry.file_type().is_dir() && entry.depth() > 0 {
                     // Shortcuts, links and device files are not followed or copied. Say so instead of dropping them silently.
                     stats.skipped += 1;

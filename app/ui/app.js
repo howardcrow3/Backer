@@ -190,6 +190,7 @@ async function renderDetail(id) {
   const last = runs[0];
   $('#main').innerHTML = `<div class="sub"><a href="#" data-back>Jobs</a> / ${esc(j.job.name)}</div>
     <div class="row"><h1 style="flex:1">${esc(j.job.name)} ${statusPill(j)}</h1><button data-test="${id}">Test NAS</button><button data-verify="${id}">Verify backup</button><button data-browse="${id}">Browse and restore</button><button class="danger-o" data-delete="${id}">Delete job</button><button class="pri" data-run="${id}">Run now</button></div>
+    ${photosUi.forJob(id, () => { if (detailId === id && !runId) render(); })}
     ${integrityUi.card(j.integrity, id, checks)}
     ${restoreTestUi.card(j.restore_test, id, !!(j.integrity && j.integrity.files))}
     <div class="card"><div class="sub">Folders</div>${j.job.folders.map(f => `<div class="mono">${esc(f.source)} → ${esc(f.dest)}</div>`).join('')}<div class="sub" style="margin-top:8px">Schedule: ${schedText(j.job.schedule)} · Next: ${fmtTime(j.next_run)}</div></div>
@@ -217,6 +218,10 @@ const HINTS = {
 const tile = (label, val, sub, cls = '') => `<div class="card tile"><span class="lbl">${label}</span><span class="fig ${cls}">${val}</span>${sub ? `<span class="lbl">${sub}</span>` : ''}</div>`;
 
 function issueHtml(g, jobId) {
+  if (g.kind === 'warning' && photosUi.isWarning(g.cause)) {
+    const p = photosUi.issue(g);
+    return `<details class="issue" open><summary><span class="ic wn">▲</span><span class="grow"><b>${p.title}</b><span class="lbl block">${esc(p.hint)}</span></span><span class="chev" aria-hidden="true">›</span></summary></details>`;
+  }
   const err = g.kind === 'error', n = g.count, dest = err && isDest(g.cause);
   const why = dest ? g.cause.replace(/^destination not ready:?\s*/i, '') : '';
   const unit = g.cause === 'Folder can’t be opened' ? 'folder' : 'file';
@@ -523,7 +528,7 @@ function wizard(suggested = '') {
   const d = $('#dlg'); let error = '';
   const draw = () => {
     const body = [
-      `<h1>Which folders do you want to back up?</h1>${w.folders.map((f, i) => `<div class="card row"><span class="mono" style="flex:1">${esc(f)}</span><button class="link" data-rm="${i}">Remove</button></div>`).join('')}<button id="add">Add folder…</button>`,
+      `<h1>Which folders do you want to back up?</h1>${w.folders.map((f, i) => `<div class="card row"><span class="mono" style="flex:1">${esc(f)}</span><button class="link" data-rm="${i}">Remove</button></div>`).join('')}<button id="add">Add folder…</button>${photosUi.banner(w.photos)}`,
       nasStep.html(w),
       `<h1>When should it run?</h1><label>Schedule</label><select id="sched">${[['manual', 'Only when I click Run now'], ['every_minutes', 'Every few minutes'], ['every_hours', 'Every few hours'], ['daily', 'Every day'], ['weekly', 'Certain days'], ['monthly', 'Once a month'], ['on_change', 'When files change']].map(([v, t]) => `<option value="${v}" ${w.sched === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         ${w.sched === 'every_minutes' ? `<label>Minutes</label><input id="minutes" type="number" min="5" max="1440" step="1" value="${w.minutes}"><div class="sub">Between 5 and 1440. Counted from the start of the last backup; a run still in progress is never doubled up.</div>` : ''}
@@ -534,19 +539,29 @@ function wizard(suggested = '') {
         ${w.sched === 'weekly' ? `<label>Days</label><div class="row">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n, i) => `<label style="margin:0"><input type="checkbox" style="width:auto;height:auto" data-day="${i + 1}" ${w.days.includes(i + 1) ? 'checked' : ''}> ${n}</label>`).join('')}</div>` : ''}
         <label style="margin-top:12px"><input id="catch" type="checkbox" style="width:auto;height:auto" ${w.catch_up ? 'checked' : ''}> Run at the next opportunity if the Mac was asleep</label>`,
       `<h1>A few options</h1><label>Skip files larger than (GB, blank for no limit)</label><input id="max" type="number" min="1" value="${esc(w.max_gb)}"><label>Alert me if there is no successful backup for this many days (blank for no alert)</label><input id="alertdays" type="number" min="1" value="${esc(w.alert_days)}">${excludeEditor(w.excludes)}<div class="card">Files you delete on this Mac stay on the NAS. The app lists them and nothing is removed until you confirm.</div>`,
-      `<h1>Ready to start</h1><label>Name</label><input id="name" value="${esc(w.name || w.folders.map(f => base(f)).join(', '))}"><div class="card">${w.folders.map(f => `<div class="mono">${esc(f)} → ${esc(destOf(f))}</div>`).join('')}<div class="sub" style="margin-top:6px">Destination: ${esc(w.dest_root)} · ${schedText(wizardSchedule(w))}</div></div>${inUseWarning(w.inUse)}<label><input id="first" type="checkbox" style="width:auto;height:auto" checked> Start the first backup now</label>`,
+      `<h1>Ready to start</h1><label>Name</label><input id="name" value="${esc(w.name || w.folders.map(f => base(f)).join(', '))}"><div class="card">${w.folders.map(f => `<div class="mono">${esc(f)} → ${esc(destOf(f))}</div>`).join('')}<div class="sub" style="margin-top:6px">Destination: ${esc(w.dest_root)} · ${schedText(wizardSchedule(w))}</div></div>${inUseWarning(w.inUse)}${photosUi.banner(w.photos)}<label><input id="first" type="checkbox" style="width:auto;height:auto" checked> Start the first backup now</label>`,
     ][step];
     d.innerHTML = `<div class="steps">${names.map((n, i) => i === step ? `<b>${i + 1} ${n}</b>` : `<span>${i + 1} ${n}</span>`).join('<span>›</span>')}</div>${body}<div class="err">${esc(error)}</div>
       <div class="row" style="justify-content:flex-end;margin-top:16px"><button id="cancel">Cancel</button>${step ? '<button id="back">Back</button>' : ''}<button class="pri" id="next">${step === 4 ? 'Create job' : 'Continue'}</button></div>`;
     $('#cancel', d).onclick = () => d.close();
     if ($('#back', d)) $('#back', d).onclick = () => { read(); step--; error = ''; draw(); };
     $('#next', d).onclick = next;
-    if ($('#add', d)) $('#add', d).onclick = async () => { const p = await T.dialog.open({ directory: true, multiple: true }); if (p) { await T.core.invoke('remember_folders', { paths: [].concat(p) }); [].concat(p).forEach(x => !w.folders.includes(x) && w.folders.push(x)); draw(); } };
-    d.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { w.folders.splice(+b.dataset.rm, 1); draw(); });
+    if ($('#add', d)) $('#add', d).onclick = async () => { const p = await T.dialog.open({ directory: true, multiple: true }); if (p) { await T.core.invoke('remember_folders', { paths: [].concat(p) }); [].concat(p).forEach(x => !w.folders.includes(x) && w.folders.push(x)); draw(); checkPhotos(); } };
+    d.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { w.folders.splice(+b.dataset.rm, 1); draw(); checkPhotos(); });
     if ($('#pick', d)) $('#pick', d).onclick = async () => { const p = await T.dialog.open({ directory: true, defaultPath: isWin ? undefined : '/Volumes' }); if (p) { await T.core.invoke('remember_folders', { paths: [p] }); w.dest_root = p; draw(); } };
     if ($('#sched', d)) $('#sched', d).onchange = e => { read(); w.sched = e.target.value; draw(); };
     if (step === 1) nasStep.bind(w, d, draw);
   };
+  // Before the first run: does a chosen folder hold a Photos library whose originals are only in iCloud?
+  async function checkPhotos() {
+    const folders = w.folders.slice();
+    let list = [];
+    try { list = await call('check_photos', { folders }); } catch { list = []; }
+    if (String(folders) !== String(w.folders)) return; // the folders changed meanwhile; the newer check wins
+    const was = photosUi.affected(w.photos).length, now = photosUi.affected(list).length;
+    w.photos = list;
+    if (was || now) { read(); draw(); }
+  }
   function read() {
     const v = id => $('#' + id, d);
     if (step === 1 && w.nas) nasStep.readForm(w, d);

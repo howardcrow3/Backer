@@ -711,6 +711,18 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "new_job_request" => Ok(json!({"request": agent.new_job_request.lock().unwrap().clone()})),
             "dismiss_new_job_request" => { *agent.new_job_request.lock().unwrap() = None; Ok(json!({"ok": true})) }
             "cancel_job" => Ok(json!({"cancelled": agent.cancel_job(need()?)})),
+            // Photos libraries in these folders (or this job's folders) whose originals are only in iCloud, so the
+            // person hears about it before the first run. Runs here because the agent is the one that can read them.
+            "check_photos" => {
+                let folders: Vec<String> = match p.get("folders").and_then(Value::as_array) {
+                    Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    None => match id {
+                        Some(j) => agent.store().map_err(es)?.get_job(j).map_err(es)?.ok_or("no such job")?.folders.into_iter().map(|f| f.source).collect(),
+                        None => vec![],
+                    },
+                };
+                serde_json::to_value(backer_engine::photos::check_folders(&folders)).map_err(|e| e.to_string())
+            }
             "save_job" => {
                 let mut job: Job = serde_json::from_value(p.get("job").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
                 Destination::parse(&job.dest_root).map_err(es)?;
