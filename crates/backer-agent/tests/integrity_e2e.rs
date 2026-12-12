@@ -65,7 +65,9 @@ fn manual_check_of_a_healthy_backup_is_recorded_and_shown_on_the_job() {
     // The job screen gets the last result and the schedule in the same call it already makes.
     let j = ui(&t.agent, "get_job", json!({"job_id": t.id}))["result"].clone();
     assert_eq!(j["integrity"]["last"]["status"], "ok");
-    assert_eq!(j["integrity"]["schedule"]["kind"], "manual");
+    // Never chosen, so it is the weekly default: Sundays at 3 AM.
+    assert_eq!(j["integrity"]["schedule"], json!({"kind": "weekly", "days": [7], "hour": 3, "minute": 0}));
+    assert!(j["integrity"]["next"].as_i64().is_some());
     assert_eq!(ui(&t.agent, "verification_status", json!({}))["result"]["running"], false);
 }
 
@@ -105,8 +107,11 @@ fn scheduled_check_runs_in_its_slot_once_and_only_when_it_is_on() {
     let t = setup();
     let bad = ui(&t.agent, "set_verify_schedule", json!({"job_id": t.id, "schedule": {"kind": "every_minutes", "minutes": 10}}));
     assert!(bad["error"].as_str().unwrap().contains("hours, days"), "{bad}");
-    // Off by default: ticking does nothing.
-    t.agent.tick(Timestamp::now()).unwrap();
+    // Turned off on purpose: even the default weekly slot does nothing.
+    ui(&t.agent, "set_verify_schedule", json!({"job_id": t.id, "schedule": {"kind": "manual"}}));
+    for h in 0..(24 * 8) {
+        t.agent.tick(Timestamp::now().checked_add(Span::new().hours(h)).unwrap()).unwrap();
+    }
     assert!(ui(&t.agent, "list_verifications", json!({"job_id": t.id}))["result"].as_array().unwrap().is_empty());
 
     let on = ui(&t.agent, "set_verify_schedule", json!({"job_id": t.id, "schedule": {"kind": "weekly", "days": [1,2,3,4,5,6,7], "hour": 3, "minute": 30}}));
@@ -133,4 +138,38 @@ fn deleting_a_job_forgets_its_checks_but_not_the_nas() {
     assert!(t.dst.join("mac/src/a.txt").exists());
     assert!(t.src.join("a.txt").exists());
     assert!(t.agent.store().unwrap().list_verifications(t.id, 5).unwrap().is_empty());
+}
+
+/// The next Sunday 3 AM slot of the default weekly check, as the job screen reports it.
+fn default_slot(t: &T) -> Timestamp {
+    let j = ui(&t.agent, "get_job", json!({"job_id": t.id}))["result"].clone();
+    Timestamp::from_second(j["integrity"]["next"].as_i64().unwrap()).unwrap()
+}
+
+#[test]
+fn a_new_job_is_checked_every_week_without_being_asked() {
+    let t = setup();
+    let slot = default_slot(&t);
+    // Waits for the slot: no check right after the job is made (or right after updating to this version).
+    t.agent.tick(slot.checked_sub(Span::new().minutes(5)).unwrap()).unwrap();
+    assert!(ui(&t.agent, "list_verifications", json!({"job_id": t.id}))["result"].as_array().unwrap().is_empty());
+    t.agent.tick(slot.checked_add(Span::new().seconds(10)).unwrap()).unwrap();
+    let v = last(&t);
+    assert_eq!((v["status"].as_str(), v["trigger"].as_str()), (Some("ok"), Some("schedule")));
+}
+
+#[test]
+fn a_job_with_nothing_backed_up_is_not_checked_on_schedule() {
+    let t = tempfile::tempdir().unwrap();
+    let (src, dst) = (t.path().join("src"), t.path().join("nas"));
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir_all(&dst).unwrap();
+    let agent = Agent::new_sync(t.path().join("db.sqlite"), TimeZone::get("America/Los_Angeles").unwrap()).unwrap();
+    ui(&agent, "init_destination", json!({"path": dst}));
+    let job = json!({"id": 0, "name": "empty", "dest_root": dst, "schedule": {"kind": "manual"}, "paused": false, "catch_up": true,
+        "exclude_names": [], "max_file_bytes": null, "folders": [{"source": src, "dest": "mac/src"}]});
+    let id = ui(&agent, "save_job", json!({"job": job}))["result"]["job_id"].as_i64().unwrap();
+    let next = ui(&agent, "get_job", json!({"job_id": id}))["result"]["integrity"]["next"].as_i64().unwrap();
+    agent.tick(Timestamp::from_second(next + 10).unwrap()).unwrap();
+    assert!(ui(&agent, "list_verifications", json!({"job_id": id}))["result"].as_array().unwrap().is_empty());
 }

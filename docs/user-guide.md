@@ -21,8 +21,10 @@ folder. Backer lists files that already exist and replaces them only if you say 
 ## Check that your backup is intact
 Open the job and use **Backup integrity**. **Check now** reads every file on the NAS back and compares it with the
 checksum Backer saved when it copied the file, so damage the NAS never reported (a failing disk, bit rot, a file
-cut short or removed) shows up. Choose **Every week** or **Every month** under *Check automatically* and Backer does
-it for you at 3 AM, and sends a notification only when it finds a problem. **Details** lists the files affected.
+cut short or removed) shows up. Every job is checked **every week**, on Sunday at 3 AM, unless you change it under
+*Check automatically* (**Every month**, or **Never** to turn it off). Backer sends a notification only when it finds a
+problem. **Details** lists the files affected. The result of the last check shows at the top of each job and in the
+**Backup health** panel on the Jobs page.
 
 The check only reads. It never copies, repairs or deletes anything on the NAS; you decide what to do with a damaged
 copy. It works after the trial ends. A large backup takes a while because every file is read in full, so Backer runs
