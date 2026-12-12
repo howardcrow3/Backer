@@ -11,6 +11,8 @@ pub mod remote;
 pub mod sftp;
 pub mod smb;
 mod srvsvc;
+#[doc(hidden)]
+pub mod testing;
 
 pub use dest::{Destination, Protocol};
 use backer_core::{Error, Result, DEST_MARKER};

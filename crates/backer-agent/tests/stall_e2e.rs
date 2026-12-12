@@ -5,101 +5,14 @@ use backer_agent::notify::RecordingNotifier;
 use backer_agent::retry::RetryPolicy;
 use backer_agent::stall::STALL_SECS;
 use backer_agent::{handle_ui, Agent, Start};
-use backer_connector::{Connector, DirEntry, Eraser, MountedConnector, PutResult, Reader, RemoteStat, Setup, TempCleaner};
-use backer_core::{FolderPair, Job, Result, RunStatus, Schedule};
+use backer_connector::testing::{Gate, Gated};
+use backer_connector::MountedConnector;
+use backer_core::{FolderPair, Job, RunStatus, Schedule};
 use jiff::tz::TimeZone;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
-use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Open = copies go through. Closed = `put_file` waits; `waiting` counts the copies that are stuck.
-#[derive(Default)]
-struct Gate {
-    state: Mutex<(bool, u32)>,
-    cv: Condvar,
-}
-
-impl Gate {
-    fn pass(&self) {
-        let mut s = self.state.lock().unwrap();
-        s.1 += 1;
-        self.cv.notify_all();
-        while !s.0 {
-            s = self.cv.wait(s).unwrap();
-        }
-    }
-    fn open(&self) {
-        self.state.lock().unwrap().0 = true;
-        self.cv.notify_all();
-    }
-    fn wait_for_stuck(&self, n: u32) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut s = self.state.lock().unwrap();
-        while s.1 < n {
-            assert!(Instant::now() < deadline, "the backup never reached the copy");
-            s = self.cv.wait_timeout(s, Duration::from_millis(100)).unwrap().0;
-        }
-    }
-}
-
-struct Stuck {
-    inner: MountedConnector,
-    gate: Arc<Gate>,
-}
-
-impl Connector for Stuck {
-    fn check_ready(&self) -> Result<()> {
-        self.inner.check_ready()
-    }
-    fn stat(&self, rel: &str) -> Result<Option<RemoteStat>> {
-        self.inner.stat(rel)
-    }
-    fn put_file(&self, src: &Path, rel: &str, run: i64, seq: u64) -> Result<PutResult> {
-        self.gate.pass();
-        self.inner.put_file(src, rel, run, seq)
-    }
-    fn hash(&self, rel: &str) -> Result<String> {
-        self.inner.hash(rel)
-    }
-    fn list_temp_files(&self, rel_dir: &str) -> Result<Vec<String>> {
-        self.inner.list_temp_files(rel_dir)
-    }
-}
-impl TempCleaner for Stuck {
-    fn remove_temp(&self, rel: &str) -> Result<()> {
-        self.inner.remove_temp(rel)
-    }
-}
-impl Eraser for Stuck {
-    fn erase(&self, rel: &str) -> Result<()> {
-        self.inner.erase(rel)
-    }
-}
-impl Reader for Stuck {
-    fn list_dir(&self, rel_dir: &str) -> Result<Vec<DirEntry>> {
-        self.inner.list_dir(rel_dir)
-    }
-    fn read_file(&self, rel: &str, out: &mut dyn Write) -> Result<u64> {
-        self.inner.read_file(rel, out)
-    }
-}
-impl Setup for Stuck {
-    fn reachable(&self) -> Result<()> {
-        self.inner.reachable()
-    }
-    fn check_writable(&self) -> Result<()> {
-        self.inner.check_writable()
-    }
-    fn init_marker(&self) -> Result<()> {
-        self.inner.init_marker()
-    }
-    fn create_dir(&self, rel: &str) -> Result<()> {
-        self.inner.create_dir(rel)
-    }
-}
 
 fn wait_until(what: &str, f: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -140,7 +53,7 @@ fn a_backup_that_stops_moving_is_ended_as_stalled_and_the_job_runs_again() {
 
     let gate = Arc::new(Gate::default());
     let g = gate.clone();
-    agent.set_test_connector(move |root| Some(Box::new(Stuck { inner: MountedConnector::new(root), gate: g.clone() })));
+    agent.set_test_connector(move |root| Some(Box::new(Gated { inner: MountedConnector::new(root), gate: g.clone() })));
 
     assert_eq!(agent.start_job(id).unwrap(), Start::Started);
     gate.wait_for_stuck(1);
