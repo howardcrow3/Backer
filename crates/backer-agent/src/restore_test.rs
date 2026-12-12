@@ -224,7 +224,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let agent = Agent::new_sync(t.path().join("db.sqlite"), jiff::tz::TimeZone::UTC).unwrap();
         let store = agent.store().unwrap();
-        let mut job = Job { id: 0, name: "j".into(), folders: vec![FolderPair { source: "/s".into(), dest: "d".into() }], dest_root: "/n".into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
+        let mut job = Job { id: 0, name: "j".into(), folders: vec![FolderPair { source: std::env::temp_dir().join("s").to_string_lossy().into(), dest: "d".into() }], dest_root: std::env::temp_dir().join("n").to_string_lossy().into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
         store.save_job(&mut job).unwrap();
         let rec = |h: &str| backer_store::FileRec { size: 1, mtime: 1, hash: h.into() };
         store.upsert_file(job.id, "d/replaced", &rec("new"), 2).unwrap();

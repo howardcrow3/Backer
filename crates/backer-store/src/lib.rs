@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn restore_tests_are_kept_scheduled_and_sampled() {
         let s = Store::open_memory().unwrap();
-        let mut j = Job { id: 0, name: "a".into(), folders: vec![FolderPair { source: "/s".into(), dest: "d".into() }], dest_root: "/n".into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
+        let mut j = Job { id: 0, name: "a".into(), folders: vec![FolderPair { source: std::env::temp_dir().join("s").to_string_lossy().into(), dest: "d".into() }], dest_root: std::env::temp_dir().join("n").to_string_lossy().into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
         s.save_job(&mut j).unwrap();
         assert_eq!(s.restore_test_schedule(j.id).unwrap(), Schedule::Monthly { day: 1, hour: 4, minute: 0 });
         s.set_restore_test_schedule(j.id, &Schedule::Manual).unwrap();
