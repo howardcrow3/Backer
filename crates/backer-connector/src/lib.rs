@@ -4,12 +4,15 @@
 //! Protocols: a mounted path ([`MountedConnector`]) and direct SFTP, SMB and NFS connections
 //! ([`open`]), which share the backup rules in [`remote`].
 pub mod dest;
+pub mod heartbeat;
 pub mod hostkeys;
 pub mod nfs;
 pub mod remote;
 pub mod sftp;
 pub mod smb;
 mod srvsvc;
+#[doc(hidden)]
+pub mod testing;
 
 pub use dest::{Destination, Protocol};
 use backer_core::{Error, Result, DEST_MARKER};
@@ -265,6 +268,7 @@ fn hash_file(p: &Path) -> std::io::Result<(String, u64)> {
         }
         h.update(&buf[..r]);
         n += r as u64;
+        heartbeat::beat();
     }
     Ok((h.finalize().to_hex().to_string(), n))
 }
@@ -321,6 +325,7 @@ impl Connector for MountedConnector {
                 h.update(&buf[..n]);
                 out.write_all(&buf[..n])?;
                 total += n as u64;
+                heartbeat::beat();
             }
             out.sync_all()
         })();

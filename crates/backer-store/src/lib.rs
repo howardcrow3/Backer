@@ -128,8 +128,22 @@ impl Store {
     }
     pub fn finish_run(&self, run: i64, now: i64, status: RunStatus, stats: &RunStats, message: Option<&str>) -> Result<()> {
         let s = serde_json::to_string(stats).map_err(|e| Error::Store(e.to_string()))?;
-        self.conn.execute("UPDATE runs SET finished=?2,status=?3,stats=?4,message=?5 WHERE id=?1", params![run, now, status.as_str(), s, message]).map_err(se)?;
+        // A run the stall watchdog already ended keeps that ending, even if its thread comes back later.
+        self.conn.execute("UPDATE runs SET finished=?2,status=?3,stats=?4,message=?5 WHERE id=?1 AND status='running'", params![run, now, status.as_str(), s, message]).map_err(se)?;
         Ok(())
+    }
+    /// Ends a run that stopped making progress (issue 62): marks it failed with `message`, and adds a log row naming
+    /// where it stopped. Only a run still marked running is changed; returns whether this one was.
+    pub fn mark_stalled(&self, run: i64, now: i64, stats: &RunStats, message: &str, path: &str, detail: &str) -> Result<bool> {
+        let s = serde_json::to_string(stats).map_err(|e| Error::Store(e.to_string()))?;
+        let n = self.conn.execute("UPDATE runs SET finished=?2,status='failed',stats=?3,message=?4 WHERE id=?1 AND status='running'", params![run, now, s, message]).map_err(se)?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let seq: i64 = self.conn.query_row("SELECT COALESCE(MAX(seq),0) FROM run_log WHERE run_id=?1", [run], |r| r.get(0)).map_err(se)?;
+        self.log(run, &LogRow { seq: (seq + 1) as u64, ts: now, kind: "error".into(), path: path.into(), detail: Some(detail.into()), size: None })?;
+        self.log(run, &LogRow { seq: (seq + 2) as u64, ts: now, kind: "run".into(), path: String::new(), detail: Some("Run ended: stalled".into()), size: None })?;
+        Ok(true)
     }
     /// Runs left "running" by a crash are marked failed at startup.
     pub fn recover_interrupted(&self, now: i64) -> Result<usize> {
@@ -626,6 +640,27 @@ mod tests {
         s.delete_job(j.id).unwrap();
         assert!(s.list_restore_tests(j.id, 5).unwrap().is_empty());
         assert_eq!(s.restore_test_schedule(j.id).unwrap(), Schedule::default_restore_test());
+    }
+
+    #[test]
+    fn a_stalled_run_keeps_its_ending_when_its_thread_comes_back() {
+        let s = Store::open_memory().unwrap();
+        let run = s.begin_run(1, 10).unwrap();
+        s.log(run, &LogRow { seq: 4, ts: 10, kind: "new".into(), path: "a".into(), detail: None, size: Some(1) }).unwrap();
+        let stats = RunStats { copied: 1, ..Default::default() };
+        assert!(s.mark_stalled(run, 1000, &stats, "Stalled: no progress", "/src/big.mov", "No progress for 15 minutes").unwrap());
+        assert!(!s.mark_stalled(run, 1001, &stats, "again", "", "").unwrap(), "only once");
+        // The engine finishing late does not overwrite it.
+        s.finish_run(run, 2000, RunStatus::Cancelled, &RunStats::default(), None).unwrap();
+        let r = s.list_runs(1, 1).unwrap().remove(0);
+        assert_eq!((r.status, r.finished, r.stats.copied, r.message.as_deref()), (RunStatus::Failed, Some(1000), 1, Some("Stalled: no progress")));
+        let log = s.run_log(run, &LogQuery { limit: 10, ..Default::default() }).unwrap();
+        let tail: Vec<_> = log.rows.iter().map(|r| (r.seq, r.kind.as_str(), r.path.as_str())).collect();
+        assert_eq!(tail, [(4, "new", "a"), (5, "error", "/src/big.mov"), (6, "run", "")]);
+        // A finished run is never marked stalled.
+        let done = s.begin_run(1, 3000).unwrap();
+        s.finish_run(done, 3001, RunStatus::Ok, &RunStats::default(), None).unwrap();
+        assert!(!s.mark_stalled(done, 4000, &RunStats::default(), "x", "", "").unwrap());
     }
 
     #[test]
