@@ -3,6 +3,7 @@ pub mod approvals;
 pub mod bookmarks;
 pub mod bridge;
 pub mod db_backup;
+pub mod health;
 pub mod integrity;
 pub mod ipc;
 pub mod licensing;
@@ -240,6 +241,8 @@ impl Agent {
         let _ = self.db_backup_tick(now);
         // Checking the NAS copies only reads, so it keeps going after the trial ends.
         self.verify_tick(now)?;
+        // The weekly report, in every licence state: after the trial, jobs falling behind is exactly what it reports.
+        let _ = self.health_tick(now);
         if !self.licensing.may_back_up(now.as_second()) {
             return Ok(vec![]);
         }
@@ -511,6 +514,9 @@ impl Control for AgentControl {
         *slot = Some(suggested_name.unwrap_or("").trim().chars().take(80).collect());
         Ok(json!({"status": "waiting_for_user", "message": "Backer is asking the user to choose the folders, NAS destination and schedule. Nothing has been created yet; check list_jobs later."}))
     }
+    fn backup_health(&self) -> std::result::Result<Value, String> {
+        serde_json::to_value(self.0.health_report(now_ts().as_second()).map_err(es)?).map_err(|e| e.to_string())
+    }
 }
 
 fn set_paused(a: &Arc<Agent>, id: JobId, p: bool) -> std::result::Result<Value, String> {
@@ -593,6 +599,8 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "verification_status" => Ok(agent.verification_status()),
             "cancel_verification" => Ok(json!({"cancelled": agent.cancel_verification()})),
             "list_verifications" => agent.list_verifications(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
+            "health_report" => agent.health_json(now_ts().as_second()),
+            "set_health_report" => agent.set_health_report_enabled(p.get("enabled").and_then(Value::as_bool).unwrap_or(true), now_ts().as_second()),
             "set_verify_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_verify_schedule(need()?, s)),
             // Settings, About: which agent the app is talking to, so a mismatched one (left over from an older install) shows.
             "agent_info" => Ok(agent_info(agent)),

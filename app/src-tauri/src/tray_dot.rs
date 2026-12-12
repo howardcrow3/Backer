@@ -85,6 +85,14 @@ pub fn with_dot(rgba: &[u8], w: u32, h: u32, health: Health) -> Vec<u8> {
     out
 }
 
+/// The tray menu's first line, from the agent's `health_report` (issue 64): "Backer: Protected, checked 2 days ago".
+pub fn menu_line(report: &Value) -> String {
+    match report["now"]["menu_line"].as_str().filter(|l| !l.is_empty()) {
+        Some(l) => format!("Backer: {l}"),
+        None => "Backer".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +100,13 @@ mod tests {
 
     fn job(status: &str) -> Value {
         json!({"last_run": {"status": status}})
+    }
+
+    #[test]
+    fn menu_line_comes_from_the_health_report() {
+        assert_eq!(menu_line(&json!({"now": {"menu_line": "Protected, checked 2 days ago"}})), "Backer: Protected, checked 2 days ago");
+        assert_eq!(menu_line(&json!({"now": {"menu_line": "1 job needs attention"}})), "Backer: 1 job needs attention");
+        assert_eq!(menu_line(&json!({})), "Backer", "an older agent without the report");
     }
 
     #[test]
