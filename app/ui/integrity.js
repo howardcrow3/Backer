@@ -159,7 +159,7 @@ const integrityUi = (() => {
     }
     const stat = (l, v, cls = '') => `<div><span class="lbl">${l}</span><span class="fig ${cls}">${v}</span></div>`;
     return `<section class="card health st-${st}" aria-label="Backup health">${seal(st, 56)}
-      <div class="ih-main"><div class="lbl">Backup health</div><div class="ih-head">${head}</div><div class="ih-line">${line}</div></div>
+      <div class="ih-main"><div class="lbl">Backup health</div><div class="ih-head">${head}</div><div class="ih-line">${line}</div>${typeof restoreTestUi !== 'undefined' ? restoreTestUi.healthLine(jobs, now) : ''}</div>
       <div class="ih-figs">
         ${stat('Checked', `${fmtN(checked.length)}<small>/${fmtN(jobs.length)}</small>`)}
         ${stat('Files intact', files ? fmtN(files) : '—')}

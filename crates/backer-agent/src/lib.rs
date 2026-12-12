@@ -12,6 +12,7 @@ pub mod native;
 pub mod nas;
 pub mod notify;
 pub mod restore;
+pub mod restore_test;
 pub mod retry;
 pub mod secrets;
 pub mod server;
@@ -74,6 +75,7 @@ pub struct Agent {
     pub licensing: licensing::Licensing,
     restores: restore::Restores,
     integrity: integrity::Integrity,
+    restore_tests: restore_test::RestoreTests,
     /// FR-18: how long to wait for an unreachable NAS before a run is marked failed.
     retry: retry::RetryPolicy,
     notifier: Arc<dyn notify::Notifier>,
@@ -103,9 +105,10 @@ impl Agent {
         let license_path = db_path.with_file_name("license.json");
         let approvals = approvals::Approvals::load(db_path.with_file_name("mcp-clients.json"));
         let host_keys = HostKeys::new(db_path.with_file_name("host-keys.json"));
-        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: false, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: secrets::os_store(), host_keys, retry: retry::RetryPolicy::default(), notifier, restores: Default::default(), integrity: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
+        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: false, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: secrets::os_store(), host_keys, retry: retry::RetryPolicy::default(), notifier, restores: Default::default(), integrity: Default::default(), restore_tests: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
         a.store()?.recover_interrupted(now_ts().as_second())?;
         a.store()?.recover_interrupted_verifications(now_ts().as_second())?;
+        a.store()?.recover_interrupted_restore_tests(now_ts().as_second())?;
         Ok(a)
     }
     /// Test agent: runs synchronously, retries without waiting, shows no notifications.
@@ -126,7 +129,7 @@ impl Agent {
         let license_path = db_path.with_file_name("license.json");
         let approvals = approvals::Approvals::load(db_path.with_file_name("mcp-clients.json"));
         let host_keys = HostKeys::new(db_path.with_file_name("host-keys.json"));
-        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: Box::new(secrets::MemorySecrets::default()), host_keys, retry, notifier, restores: Default::default(), integrity: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
+        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: Box::new(secrets::MemorySecrets::default()), host_keys, retry, notifier, restores: Default::default(), integrity: Default::default(), restore_tests: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
         a.store()?;
         Ok(a)
     }
@@ -326,6 +329,8 @@ impl Agent {
         let _ = self.db_backup_tick(now);
         // Checking the NAS copies only reads, so it keeps going after the trial ends.
         self.verify_tick(now)?;
+        // So is the restore test.
+        self.restore_test_tick(now)?;
         if !self.licensing.may_back_up(now.as_second()) {
             return Ok(vec![]);
         }
@@ -454,6 +459,7 @@ impl Agent {
             "job": job, "running": self.is_running(job.id), "next_run": next, "last_run": last_run,
             "pending_deleted": store.list_deleted(Some(job.id))?.len(),
             "integrity": self.integrity_json(store, job)?,
+            "restore_test": self.restore_test_json(store, job)?,
         }))
     }
 
@@ -679,6 +685,11 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "verification_status" => Ok(agent.verification_status()),
             "cancel_verification" => Ok(json!({"cancelled": agent.cancel_verification()})),
             "list_verifications" => agent.list_verifications(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
+            "start_restore_test" => agent.start_restore_test(need()?, Trigger::Manual).map(|s| json!({"started": s == restore_test::TestStart::Started})),
+            "restore_test_status" => Ok(agent.restore_test_status()),
+            "cancel_restore_test" => Ok(json!({"cancelled": agent.cancel_restore_test()})),
+            "list_restore_tests" => agent.list_restore_tests(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
+            "set_restore_test_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_restore_test_schedule(need()?, s)),
             "set_verify_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_verify_schedule(need()?, s)),
             // Settings, About: which agent the app is talking to, so a mismatched one (left over from an older install) shows.
             "agent_info" => Ok(agent_info(agent)),

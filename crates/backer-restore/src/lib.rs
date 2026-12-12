@@ -7,7 +7,7 @@
 //!   is left alone and reported as skipped.
 //! - Each file is written to a temp file next to its destination, checked with BLAKE3, then moved into place.
 use backer_connector::{Connector, Reader};
-use backer_core::{Error, FolderPair, Job, Result};
+use backer_core::{Error, FolderPair, Job, RestoreTestReport, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -316,6 +316,67 @@ pub fn execute<C: Connector + Reader + ?Sized>(
     rep
 }
 
+/// One file picked for a restore test: where it is on the NAS, and what Backer recorded when it copied it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sample {
+    pub nas: String,
+    pub size: u64,
+    pub mtime: i64,
+    /// BLAKE3 (hex) of the file as it was backed up.
+    pub hash: String,
+}
+
+/// Issue 63: proves the way back works. Restores each sampled file from the NAS into `scratch` (a folder of its own,
+/// created here and removed afterwards, whatever happens), and compares every restored file with the checksum saved
+/// when it was backed up. Read-only on the NAS, like every restore. `on_progress` hears how many files are done.
+/// An `Err` means the test could not run at all (for example the NAS is not reachable).
+pub fn test_sample<C: Connector + Reader + ?Sized>(conn: &C, sample: &[Sample], scratch: &Path, cancel: &AtomicBool, on_progress: &dyn Fn(u64)) -> Result<RestoreTestReport> {
+    let started = std::time::Instant::now();
+    fs::create_dir_all(scratch).map_err(ioe)?;
+    let result = (|| {
+        // One numbered folder per file, so two files with the same name cannot collide.
+        let plan = Plan {
+            files: sample.iter().enumerate().map(|(i, f)| PlanFile { nas: f.nas.clone(), local: scratch.join(i.to_string()).join(last(&f.nas)), size: f.size, mtime: f.mtime }).collect(),
+            bytes: sample.iter().map(|f| f.size).sum(),
+            conflicts: vec![],
+        };
+        let done = execute(conn, &plan, &HashSet::new(), cancel, &|r| on_progress(r.files_done));
+        if done.status == RestoreStatus::Failed {
+            return Err(Error::DestinationNotReady(done.message.unwrap_or_else(|| "the NAS could not be read".into())));
+        }
+        let why: std::collections::HashMap<String, String> = done.failed.iter().map(|f| (f.path.clone(), f.error.clone())).collect();
+        let mut rep = RestoreTestReport { sampled: sample.len() as u64, restored: done.files_done, cancelled: done.status == RestoreStatus::Cancelled, ..Default::default() };
+        for (f, p) in sample.iter().zip(&plan.files).take(done.files_done as usize) {
+            let problem = match why.get(&p.local.display().to_string()) {
+                Some(e) => Some(format!("Could not be restored: {e}")),
+                None => match hash_of(&p.local) {
+                    Ok(h) if h.to_hex().as_str() == f.hash => None,
+                    Ok(_) => Some("Came back different from the file that was backed up".to_string()),
+                    Err(e) => Some(format!("Could not be read after restoring: {e}")),
+                },
+            };
+            match problem {
+                None => {
+                    rep.passed += 1;
+                    rep.bytes += f.size;
+                }
+                Some(e) => {
+                    rep.failed_total += 1;
+                    if rep.failed.len() < MAX_LISTED {
+                        rep.failed.push((f.nas.clone(), e));
+                    }
+                }
+            }
+        }
+        Ok(rep)
+    })();
+    let _ = fs::remove_dir_all(scratch);
+    result.map(|mut r| {
+        r.duration_ms = started.elapsed().as_millis() as u64;
+        r
+    })
+}
+
 struct HashingWriter<W: Write> {
     inner: W,
     h: blake3::Hasher,
@@ -446,6 +507,51 @@ mod tests {
 
     fn no() -> AtomicBool {
         AtomicBool::new(false)
+    }
+
+    fn sample(nas: &str, body: &[u8]) -> Sample {
+        Sample { nas: nas.into(), size: body.len() as u64, mtime: 5, hash: blake3::hash(body).to_hex().to_string() }
+    }
+
+    #[test]
+    fn a_restore_test_restores_checks_and_cleans_up() {
+        let e = env();
+        let scratch = e._t.path().join("scratch");
+        let seen = std::cell::Cell::new(0);
+        let picked = [sample("mac/Documents/a.txt", b"aaa"), sample("mac/Documents/sub/b.txt", b"bbbb")];
+        let r = test_sample(&e.conn, &picked, &scratch, &no(), &|n| seen.set(n)).unwrap();
+        assert_eq!((r.sampled, r.restored, r.passed, r.bytes, r.failed_total), (2, 2, 2, 7, 0));
+        assert_eq!(seen.get(), 2);
+        assert!(!scratch.exists(), "the temporary folder is removed");
+        assert!(!e.src.join("a.txt").exists(), "nothing goes back to the original place");
+        assert_eq!(fs::read(e.nas.join("mac/Documents/a.txt")).unwrap(), b"aaa", "the NAS is untouched");
+    }
+
+    #[test]
+    fn a_restore_test_reports_damaged_and_missing_copies() {
+        let e = env();
+        let scratch = e._t.path().join("scratch");
+        // Same name twice: each gets its own folder.
+        let mut wrong = sample("mac/Documents/a.txt", b"aaa");
+        wrong.hash = blake3::hash(b"what was backed up").to_hex().to_string();
+        let picked = [sample("mac/Documents/a.txt", b"aaa"), wrong, sample("mac/Documents/gone.txt", b"x")];
+        let r = test_sample(&e.conn, &picked, &scratch, &no(), &|_| {}).unwrap();
+        assert_eq!((r.sampled, r.restored, r.passed, r.failed_total), (3, 3, 1, 2));
+        assert_eq!(r.failed[0], ("mac/Documents/a.txt".to_string(), "Came back different from the file that was backed up".to_string()));
+        assert!(r.failed[1].0.ends_with("gone.txt") && r.failed[1].1.starts_with("Could not be restored"), "{:?}", r.failed[1]);
+        assert!(!scratch.exists());
+    }
+
+    #[test]
+    fn a_restore_test_stops_when_asked_and_fails_when_the_nas_is_away() {
+        let e = env();
+        let scratch = e._t.path().join("scratch");
+        let r = test_sample(&e.conn, &[sample("mac/Documents/a.txt", b"aaa")], &scratch, &AtomicBool::new(true), &|_| {}).unwrap();
+        assert!(r.cancelled);
+        assert_eq!((r.restored, r.passed), (0, 0));
+        fs::remove_file(e.nas.join(backer_core::DEST_MARKER)).unwrap();
+        assert!(test_sample(&e.conn, &[sample("mac/Documents/a.txt", b"aaa")], &scratch, &no(), &|_| {}).is_err());
+        assert!(!scratch.exists());
     }
 
     #[test]
