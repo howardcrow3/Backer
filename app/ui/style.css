@@ -218,3 +218,4 @@ table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;heigh
 @media (max-width:900px){.ih-figs{display:none}.ih-foot{flex-wrap:wrap}}
 .ih-when{margin:4px 0 0}
 td.nw{white-space:nowrap}
+.rt-line{margin-top:4px;font-size:13px}.rt-line.er{color:var(--danger)}

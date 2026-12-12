@@ -67,6 +67,12 @@ impl Schedule {
     pub fn default_verify() -> Schedule {
         Schedule::Weekly { days: vec![7], hour: 3, minute: 0 }
     }
+
+    /// How often a sample of files is restored to prove the way back works (issue 63), until the user picks something
+    /// else: the 1st of each month at 4 AM local time, an hour after a check that falls on the same day.
+    pub fn default_restore_test() -> Schedule {
+        Schedule::Monthly { day: 1, hour: 4, minute: 0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,6 +404,43 @@ pub struct VerificationSummary {
     /// "manual" or "schedule".
     pub trigger: String,
     pub report: ChecksumReport,
+    /// Why it could not finish.
+    pub message: Option<String>,
+}
+
+/// What a restore test found (issue 63): a random sample of backed-up files was restored from the NAS to a
+/// temporary folder and each one compared with the checksum saved when it was backed up. `failed` is capped.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreTestReport {
+    /// Files picked for the test.
+    pub sampled: u64,
+    /// Files restored so far (stopping early leaves this below `sampled`).
+    pub restored: u64,
+    /// Restored and matching their checksum.
+    pub passed: u64,
+    /// Bytes read back from the NAS.
+    pub bytes: u64,
+    /// Files that could not be restored, or came back different: the NAS path and why.
+    pub failed: Vec<(String, String)>,
+    pub failed_total: u64,
+    /// Backed up again while the test ran, so the copy it read was replaced; left out of the result.
+    #[serde(default)]
+    pub replaced_meanwhile: u64,
+    pub cancelled: bool,
+    pub duration_ms: u64,
+}
+
+/// One restore test, as listed for a job. Ends like a check: ok, problems, failed or cancelled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreTestSummary {
+    pub id: i64,
+    pub job_id: JobId,
+    pub started: i64,
+    pub finished: Option<i64>,
+    pub status: VerifyStatus,
+    /// "manual" or "schedule".
+    pub trigger: String,
+    pub report: RestoreTestReport,
     /// Why it could not finish.
     pub message: Option<String>,
 }
