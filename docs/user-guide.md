@@ -31,6 +31,14 @@ copy. It works after the trial ends. A large backup takes a while because every 
 one check at a time and waits while that job is backing up or restoring. (**Verify backup** is a quicker, different
 check: it compares names and sizes with the folders on this computer.)
 
+## Test that a restore works
+Once a month (the 1st, at 4 AM) Backer restores a random sample of up to 50 backed-up files from the NAS into a
+temporary folder, compares each one with the checksum saved when it was backed up, and deletes the sample. The result,
+for example "Restore test passed: 50 of 50 files", shows in the job's **Restore test** card and in the **Backup health**
+panel. **Test now** runs one straight away; *Test automatically* changes how often (**Every week**, or **Never**). Backer
+sends a notification only when a file does not come back intact. The test only reads the NAS and never touches your
+folders; very large files (over 1 GB) are not picked, so a test stays quick.
+
 ## Weekly backup report
 Every Sunday at 10 AM Backer sends one notification that says where things stand, for example "All 4 jobs protected.
 182,410 files. Last checked Sunday. Nothing skipped." A job counts as protected when it is not paused, its last backup

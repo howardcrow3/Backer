@@ -13,10 +13,12 @@ pub mod native;
 pub mod nas;
 pub mod notify;
 pub mod restore;
+pub mod restore_test;
 pub mod retry;
 pub mod secrets;
 pub mod server;
 pub mod service;
+pub mod stall;
 pub mod svclog;
 pub mod platform;
 pub mod watch;
@@ -24,7 +26,7 @@ pub mod watch;
 use jiff::{tz::TimeZone, Timestamp};
 use backer_connector::{hostkeys::HostKeys, Access, Destination, Nas};
 use backer_core::*;
-use backer_engine::{run_job_as, verify_job, NoProgress};
+use backer_engine::{run_job_as, verify_job};
 use backer_mcp::Control;
 use backer_store::Store;
 use serde_json::{json, Value};
@@ -46,9 +48,17 @@ pub enum Start {
     AlreadyRunning,
 }
 
+/// A backup in progress: how to stop it, and how far it has got (for the stall watchdog).
+struct ActiveRun {
+    cancel: Arc<AtomicBool>,
+    watch: Arc<stall::Watch>,
+    name: String,
+    on_change: bool,
+}
+
 #[derive(Default)]
 struct Running {
-    active: HashMap<JobId, Arc<AtomicBool>>,
+    active: HashMap<JobId, ActiveRun>,
     queue: VecDeque<(JobId, Trigger)>,
 }
 
@@ -66,6 +76,7 @@ pub struct Agent {
     pub licensing: licensing::Licensing,
     restores: restore::Restores,
     integrity: integrity::Integrity,
+    restore_tests: restore_test::RestoreTests,
     /// FR-18: how long to wait for an unreachable NAS before a run is marked failed.
     retry: retry::RetryPolicy,
     notifier: Arc<dyn notify::Notifier>,
@@ -76,7 +87,11 @@ pub struct Agent {
     /// Jobs whose folders changed since their last run ("back up when files change").
     changes: watch::Tracker,
     watchers: Mutex<HashMap<JobId, watch::Watch>>,
+    /// Test hook: hands out the connector for a destination instead of the real one.
+    test_connector: Mutex<Option<TestConnector>>,
 }
+
+type TestConnector = Box<dyn Fn(&str) -> Option<Box<dyn Nas>> + Send + Sync>;
 
 pub fn now_ts() -> Timestamp {
     Timestamp::now()
@@ -91,9 +106,10 @@ impl Agent {
         let license_path = db_path.with_file_name("license.json");
         let approvals = approvals::Approvals::load(db_path.with_file_name("mcp-clients.json"));
         let host_keys = HostKeys::new(db_path.with_file_name("host-keys.json"));
-        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: false, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: secrets::os_store(), host_keys, retry: retry::RetryPolicy::default(), notifier, restores: Default::default(), integrity: Default::default(), changes: Default::default(), watchers: Default::default() });
+        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: false, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: secrets::os_store(), host_keys, retry: retry::RetryPolicy::default(), notifier, restores: Default::default(), integrity: Default::default(), restore_tests: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
         a.store()?.recover_interrupted(now_ts().as_second())?;
         a.store()?.recover_interrupted_verifications(now_ts().as_second())?;
+        a.store()?.recover_interrupted_restore_tests(now_ts().as_second())?;
         Ok(a)
     }
     /// Test agent: runs synchronously, retries without waiting, shows no notifications.
@@ -103,10 +119,18 @@ impl Agent {
     }
     #[doc(hidden)]
     pub fn new_sync_with(db_path: PathBuf, tz: TimeZone, retry: retry::RetryPolicy, notifier: Arc<dyn notify::Notifier>) -> Result<Arc<Self>> {
+        Self::new_test(db_path, tz, retry, notifier, true)
+    }
+    /// Test agent whose backups run on their own threads, as in the real agent.
+    #[doc(hidden)]
+    pub fn new_threaded_with(db_path: PathBuf, tz: TimeZone, retry: retry::RetryPolicy, notifier: Arc<dyn notify::Notifier>) -> Result<Arc<Self>> {
+        Self::new_test(db_path, tz, retry, notifier, false)
+    }
+    fn new_test(db_path: PathBuf, tz: TimeZone, retry: retry::RetryPolicy, notifier: Arc<dyn notify::Notifier>, sync_runs: bool) -> Result<Arc<Self>> {
         let license_path = db_path.with_file_name("license.json");
         let approvals = approvals::Approvals::load(db_path.with_file_name("mcp-clients.json"));
         let host_keys = HostKeys::new(db_path.with_file_name("host-keys.json"));
-        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: true, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: Box::new(secrets::MemorySecrets::default()), host_keys, retry, notifier, restores: Default::default(), integrity: Default::default(), changes: Default::default(), watchers: Default::default() });
+        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: Box::new(secrets::MemorySecrets::default()), host_keys, retry, notifier, restores: Default::default(), integrity: Default::default(), restore_tests: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
         a.store()?;
         Ok(a)
     }
@@ -124,10 +148,19 @@ impl Agent {
 
     /// Open a destination (mounted path or NAS URL) with what the OS stores for it.
     pub fn open_dest(&self, dest_root: &str) -> Box<dyn Nas> {
+        if let Some(c) = self.test_connector.lock().unwrap().as_ref().and_then(|f| f(dest_root)) {
+            return c;
+        }
         match Destination::parse(dest_root) {
             Ok(d) => backer_connector::open(&d, self.access_for(&d)),
             Err(_) => backer_connector::open_url(dest_root, Access::default()),
         }
+    }
+
+    /// Test hook: use `f`'s connector for a destination whenever it returns one.
+    #[doc(hidden)]
+    pub fn set_test_connector(&self, f: impl Fn(&str) -> Option<Box<dyn Nas>> + Send + Sync + 'static) {
+        *self.test_connector.lock().unwrap() = Some(Box::new(f));
     }
 
     pub fn access_for(&self, d: &Destination) -> Access {
@@ -153,7 +186,7 @@ impl Agent {
             }
             return Err(Error::Invalid("Backer is restoring files for this job. Back up again when the restore has finished.".into()));
         }
-        let cancel = {
+        let (cancel, watch) = {
             let mut st = self.state.lock().unwrap();
             if st.active.contains_key(&id) || st.queue.iter().any(|(j, _)| *j == id) {
                 return Ok(Start::AlreadyRunning);
@@ -163,36 +196,47 @@ impl Agent {
                 return Ok(Start::Queued);
             }
             let c = Arc::new(AtomicBool::new(false));
-            st.active.insert(id, c.clone());
-            c
+            let w = Arc::new(stall::Watch::default());
+            st.active.insert(id, ActiveRun { cancel: c.clone(), watch: w.clone(), name: job.name.clone(), on_change: matches!(job.schedule, Schedule::OnChange { .. }) });
+            (c, w)
         };
-        self.spawn_run(job, cancel, trigger);
+        self.spawn_run(job, cancel, watch, trigger);
         Ok(Start::Started)
     }
 
-    fn spawn_run(self: &Arc<Self>, job: Job, cancel: Arc<AtomicBool>, trigger: Trigger) {
+    fn spawn_run(self: &Arc<Self>, job: Job, cancel: Arc<AtomicBool>, watch: Arc<stall::Watch>, trigger: Trigger) {
         let me = self.clone();
         let work = move || {
             let _awake = platform::AwakeGuard::new();
+            // Bytes moving inside a long copy count as progress too.
+            backer_connector::heartbeat::install(Some(watch.clock.clone()));
             if let Ok(store) = me.store() {
                 let conn = me.connector_for(&job);
                 // FR-18: wait out a NAS that is briefly away. The engine then records the run as usual,
                 // including a failed run if the NAS never came back.
                 let reach = retry::wait_until_reachable(&*conn, &me.retry, &cancel);
-                let run = run_job_as(&store, &*conn, &job, now_ts().as_second(), &cancel, &NoProgress, trigger);
+                let run = run_job_as(&store, &*conn, &job, now_ts().as_second(), &cancel, &*watch, trigger);
                 let _ = store.prune_logs(KEEP_LOG_RUNS);
+                // The watchdog already ended this run, told the person and freed its slot.
+                let stalled = watch.stalled.load(Ordering::SeqCst);
                 // A watched job whose run failed (NAS away) must not lose its pending changes: try again later.
-                if matches!(job.schedule, Schedule::OnChange { .. }) && run.as_ref().map(|r| r.status == RunStatus::Failed).unwrap_or(true) {
+                if !stalled && matches!(job.schedule, Schedule::OnChange { .. }) && run.as_ref().map(|r| r.status == RunStatus::Failed).unwrap_or(true) {
                     me.changes.lock().unwrap().retry_later(job.id, now_ts().as_second(), WATCH_RETRY_SECS);
                 }
-                if let Some((title, body)) = failure_notice(&job, &reach, run.as_ref().ok(), &me.retry) {
+                if let Some((title, body)) = failure_notice(&job, &reach, run.as_ref().ok(), &me.retry).filter(|_| !stalled) {
                     me.notifier.notify(&title, &body);
                 }
             }
+            backer_connector::heartbeat::install(None);
             let next = {
                 let mut st = me.state.lock().unwrap();
-                st.active.remove(&job.id);
-                st.queue.pop_front()
+                // Decided under the lock, so the watchdog and this thread never both free the slot.
+                if watch.stalled.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    st.active.remove(&job.id);
+                    st.queue.pop_front()
+                }
             };
             if let Some((n, t)) = next {
                 let _ = me.start_job_as(n, t);
@@ -208,8 +252,8 @@ impl Agent {
     /// Stop for good: cancel every running backup (files already copied stay valid) and tell the main loop to exit.
     pub fn request_quit(&self) {
         self.quit.store(true, Ordering::SeqCst);
-        for c in self.state.lock().unwrap().active.values() {
-            c.store(true, Ordering::SeqCst);
+        for a in self.state.lock().unwrap().active.values() {
+            a.cancel.store(true, Ordering::SeqCst);
         }
     }
 
@@ -221,12 +265,55 @@ impl Agent {
         let mut st = self.state.lock().unwrap();
         st.queue.retain(|(j, _)| *j != id);
         match st.active.get(&id) {
-            Some(c) => {
-                c.store(true, Ordering::Relaxed);
+            Some(a) => {
+                a.cancel.store(true, Ordering::Relaxed);
                 true
             }
             None => false,
         }
+    }
+
+    /// Issue 62: ends every backup that has made no progress for [`stall::STALL_SECS`]. The run is recorded as
+    /// failed ("Stalled: ..."), with a log row saying where it stopped, the person is notified, and its slot goes to
+    /// the next queued backup. The stuck thread is told to stop; if it ever comes back, it changes nothing.
+    /// Called from every scheduler tick. Returns the jobs it ended.
+    pub fn check_stalls(self: &Arc<Self>, now: i64) -> Vec<JobId> {
+        let mut ended = vec![];
+        let mut notes = vec![];
+        let mut next = vec![];
+        {
+            let Ok(store) = self.store() else { return ended };
+            let mut st = self.state.lock().unwrap();
+            let stuck: Vec<(JobId, i64)> = st.active.iter().filter_map(|(id, a)| a.watch.stalled_run(now).map(|r| (*id, r))).collect();
+            for (id, run) in stuck {
+                let a = &st.active[&id];
+                let idle = now - a.watch.clock.load(Ordering::Relaxed);
+                let place = a.watch.place();
+                let (message, detail) = stall::describe(&place, idle);
+                // False when the run finished in the meantime: then it was not stuck after all.
+                if !store.mark_stalled(run, now, &a.watch.stats(), &message, &place.1, &detail).unwrap_or(false) {
+                    continue;
+                }
+                a.watch.stalled.store(true, Ordering::SeqCst);
+                a.cancel.store(true, Ordering::SeqCst);
+                notes.push(stall::notice(&a.name, &place, idle));
+                if a.on_change {
+                    self.changes.lock().unwrap().retry_later(id, now, WATCH_RETRY_SECS);
+                }
+                st.active.remove(&id);
+                ended.push(id);
+                if let Some(n) = st.queue.pop_front() {
+                    next.push(n);
+                }
+            }
+        }
+        for (title, body) in notes {
+            self.notifier.notify(&title, &body);
+        }
+        for (n, t) in next {
+            let _ = self.start_job_as(n, t);
+        }
+        ended
     }
 
     pub fn is_running(&self, id: JobId) -> bool {
@@ -237,10 +324,14 @@ impl Agent {
     pub fn tick(self: &Arc<Self>, now: Timestamp) -> Result<Vec<JobId>> {
         // Before the licence gate: an expired licence is one way a schedule fails silently.
         let _ = self.check_missed_backups(now.as_second());
+        // A stuck backup is ended whatever the licence state, so its slot and the person are not left waiting.
+        self.check_stalls(now.as_second());
         // Backer's own state database, on its own schedule. Runs in every licence state.
         let _ = self.db_backup_tick(now);
         // Checking the NAS copies only reads, so it keeps going after the trial ends.
         self.verify_tick(now)?;
+        // So is the restore test.
+        self.restore_test_tick(now)?;
         // The weekly report, in every licence state: after the trial, jobs falling behind is exactly what it reports.
         let _ = self.health_tick(now);
         if !self.licensing.may_back_up(now.as_second()) {
@@ -371,6 +462,7 @@ impl Agent {
             "job": job, "running": self.is_running(job.id), "next_run": next, "last_run": last_run,
             "pending_deleted": store.list_deleted(Some(job.id))?.len(),
             "integrity": self.integrity_json(store, job)?,
+            "restore_test": self.restore_test_json(store, job)?,
         }))
     }
 
@@ -599,6 +691,11 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "verification_status" => Ok(agent.verification_status()),
             "cancel_verification" => Ok(json!({"cancelled": agent.cancel_verification()})),
             "list_verifications" => agent.list_verifications(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
+            "start_restore_test" => agent.start_restore_test(need()?, Trigger::Manual).map(|s| json!({"started": s == restore_test::TestStart::Started})),
+            "restore_test_status" => Ok(agent.restore_test_status()),
+            "cancel_restore_test" => Ok(json!({"cancelled": agent.cancel_restore_test()})),
+            "list_restore_tests" => agent.list_restore_tests(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
+            "set_restore_test_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_restore_test_schedule(need()?, s)),
             "health_report" => agent.health_json(now_ts().as_second()),
             "set_health_report" => agent.set_health_report_enabled(p.get("enabled").and_then(Value::as_bool).unwrap_or(true), now_ts().as_second()),
             "set_verify_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_verify_schedule(need()?, s)),

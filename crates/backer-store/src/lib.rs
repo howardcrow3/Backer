@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS verifications (
   status TEXT NOT NULL, trigger TEXT NOT NULL, report TEXT NOT NULL, message TEXT);
 CREATE INDEX IF NOT EXISTS verifications_job ON verifications(job_id, id);
 CREATE TABLE IF NOT EXISTS verify_schedules (job_id INTEGER PRIMARY KEY, schedule TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS restore_tests (
+  id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL, started INTEGER NOT NULL, finished INTEGER,
+  status TEXT NOT NULL, trigger TEXT NOT NULL, report TEXT NOT NULL, message TEXT);
+CREATE INDEX IF NOT EXISTS restore_tests_job ON restore_tests(job_id, id);
+CREATE TABLE IF NOT EXISTS restore_test_schedules (job_id INTEGER PRIMARY KEY, schedule TEXT NOT NULL);
 ";
 
 impl Store {
@@ -100,7 +105,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(se)?;
         tx.execute("DELETE FROM run_log WHERE run_id IN (SELECT id FROM runs WHERE job_id=?1)", [id]).map_err(se)?;
         tx.execute("DELETE FROM run_folders WHERE run_id IN (SELECT id FROM runs WHERE job_id=?1)", [id]).map_err(se)?;
-        for t in ["runs", "files", "deleted", "kept", "missed_alerts", "last_paused", "verifications", "verify_schedules"] {
+        for t in ["runs", "files", "deleted", "kept", "missed_alerts", "last_paused", "verifications", "verify_schedules", "restore_tests", "restore_test_schedules"] {
             tx.execute(&format!("DELETE FROM {t} WHERE job_id=?1"), [id]).map_err(se)?;
         }
         tx.execute("DELETE FROM jobs WHERE id=?1", [id]).map_err(se)?;
@@ -123,8 +128,22 @@ impl Store {
     }
     pub fn finish_run(&self, run: i64, now: i64, status: RunStatus, stats: &RunStats, message: Option<&str>) -> Result<()> {
         let s = serde_json::to_string(stats).map_err(|e| Error::Store(e.to_string()))?;
-        self.conn.execute("UPDATE runs SET finished=?2,status=?3,stats=?4,message=?5 WHERE id=?1", params![run, now, status.as_str(), s, message]).map_err(se)?;
+        // A run the stall watchdog already ended keeps that ending, even if its thread comes back later.
+        self.conn.execute("UPDATE runs SET finished=?2,status=?3,stats=?4,message=?5 WHERE id=?1 AND status='running'", params![run, now, status.as_str(), s, message]).map_err(se)?;
         Ok(())
+    }
+    /// Ends a run that stopped making progress (issue 62): marks it failed with `message`, and adds a log row naming
+    /// where it stopped. Only a run still marked running is changed; returns whether this one was.
+    pub fn mark_stalled(&self, run: i64, now: i64, stats: &RunStats, message: &str, path: &str, detail: &str) -> Result<bool> {
+        let s = serde_json::to_string(stats).map_err(|e| Error::Store(e.to_string()))?;
+        let n = self.conn.execute("UPDATE runs SET finished=?2,status='failed',stats=?3,message=?4 WHERE id=?1 AND status='running'", params![run, now, s, message]).map_err(se)?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let seq: i64 = self.conn.query_row("SELECT COALESCE(MAX(seq),0) FROM run_log WHERE run_id=?1", [run], |r| r.get(0)).map_err(se)?;
+        self.log(run, &LogRow { seq: (seq + 1) as u64, ts: now, kind: "error".into(), path: path.into(), detail: Some(detail.into()), size: None })?;
+        self.log(run, &LogRow { seq: (seq + 2) as u64, ts: now, kind: "run".into(), path: String::new(), detail: Some("Run ended: stalled".into()), size: None })?;
+        Ok(true)
     }
     /// Runs left "running" by a crash are marked failed at startup.
     pub fn recover_interrupted(&self, now: i64) -> Result<usize> {
@@ -308,6 +327,74 @@ impl Store {
         self.conn.execute("INSERT INTO verify_schedules VALUES(?1,?2) ON CONFLICT(job_id) DO UPDATE SET schedule=?2", params![job_id, j]).map_err(se)?;
         Ok(())
     }
+
+    // ---- restore tests (issue 63): read-only on the NAS; these rows are local
+    pub fn begin_restore_test(&self, job_id: JobId, now: i64, trigger: &str) -> Result<i64> {
+        let empty = serde_json::to_string(&RestoreTestReport::default()).map_err(|e| Error::Store(e.to_string()))?;
+        self.conn.execute("INSERT INTO restore_tests(job_id,started,status,trigger,report) VALUES(?1,?2,'running',?3,?4)", params![job_id, now, trigger, empty]).map_err(se)?;
+        Ok(self.conn.last_insert_rowid())
+    }
+    pub fn finish_restore_test(&self, id: i64, now: i64, status: VerifyStatus, report: &RestoreTestReport, message: Option<&str>) -> Result<()> {
+        let r = serde_json::to_string(report).map_err(|e| Error::Store(e.to_string()))?;
+        self.conn.execute("UPDATE restore_tests SET finished=?2,status=?3,report=?4,message=?5 WHERE id=?1", params![id, now, status.as_str(), r, message]).map_err(se)?;
+        Ok(())
+    }
+    /// Tests left "running" by a crash are marked failed at startup.
+    pub fn recover_interrupted_restore_tests(&self, now: i64) -> Result<usize> {
+        self.conn.execute("UPDATE restore_tests SET status='failed',finished=?1,message='interrupted' WHERE status='running'", [now]).map_err(se)
+    }
+    pub fn list_restore_tests(&self, job_id: JobId, limit: u32) -> Result<Vec<RestoreTestSummary>> {
+        let mut st = self.conn.prepare("SELECT id,job_id,started,finished,status,trigger,report,message FROM restore_tests WHERE job_id=?1 ORDER BY id DESC LIMIT ?2").map_err(se)?;
+        let rows = st.query_map(params![job_id, limit], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, Option<String>>(7)?))
+        }).map_err(se)?;
+        let mut out = vec![];
+        for r in rows {
+            let (id, job_id, started, finished, status, trigger, report, message) = r.map_err(se)?;
+            out.push(RestoreTestSummary { id, job_id, started, finished, status: VerifyStatus::parse(&status).unwrap_or(VerifyStatus::Failed), trigger,
+                report: serde_json::from_str(&report).unwrap_or_default(), message });
+        }
+        Ok(out)
+    }
+    pub fn last_restore_test_started(&self, job_id: JobId) -> Result<Option<i64>> {
+        self.conn.query_row("SELECT MAX(started) FROM restore_tests WHERE job_id=?1", [job_id], |r| r.get(0)).map_err(se)
+    }
+    /// Keeps the newest `keep` restore tests of each job.
+    pub fn prune_restore_tests(&self, keep: u32) -> Result<usize> {
+        self.conn.execute("DELETE FROM restore_tests WHERE status<>'running' AND (SELECT COUNT(*) FROM restore_tests t2 WHERE t2.job_id=restore_tests.job_id AND t2.id>restore_tests.id) >= ?1", [keep]).map_err(se)
+    }
+    /// How often a job's restore is tested. No saved choice means [`Schedule::default_restore_test`] (monthly), so
+    /// jobs made before this existed are covered too. A saved `Manual` is the user turning it off, and is kept.
+    pub fn restore_test_schedule(&self, job_id: JobId) -> Result<Schedule> {
+        let s: Option<String> = self.conn.query_row("SELECT schedule FROM restore_test_schedules WHERE job_id=?1", [job_id], |r| r.get(0)).optional().map_err(se)?;
+        Ok(s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(Schedule::default_restore_test))
+    }
+    pub fn set_restore_test_schedule(&self, job_id: JobId, s: &Schedule) -> Result<()> {
+        let j = serde_json::to_string(s).map_err(|e| Error::Store(e.to_string()))?;
+        self.conn.execute("INSERT INTO restore_test_schedules VALUES(?1,?2) ON CONFLICT(job_id) DO UPDATE SET schedule=?2", params![job_id, j]).map_err(se)?;
+        Ok(())
+    }
+    /// Up to `n` backed-up files picked at random, each at most `max_file` bytes and `budget` bytes in all, with the
+    /// checksum saved when each was copied. For the restore test, so a month's test never reads a whole NAS.
+    pub fn sample_files(&self, job: JobId, n: u32, max_file: u64, budget: u64) -> Result<Vec<(String, FileRec)>> {
+        let mut st = self.conn.prepare("SELECT dest_path,size,mtime,hash FROM files WHERE job_id=?1 AND hash<>'' AND size<=?2 ORDER BY RANDOM() LIMIT ?3").map_err(se)?;
+        let rows = st.query_map(params![job, max_file.min(i64::MAX as u64) as i64, n.saturating_mul(4)], |r| Ok((r.get::<_, String>(0)?, FileRec { size: r.get::<_, i64>(1)? as u64, mtime: r.get(2)?, hash: r.get(3)? }))).map_err(se)?;
+        let mut out = vec![];
+        let mut total = 0u64;
+        for r in rows {
+            let (p, rec) = r.map_err(se)?;
+            if out.len() as u32 >= n {
+                break;
+            }
+            if total.saturating_add(rec.size) > budget {
+                continue;
+            }
+            total += rec.size;
+            out.push((p, rec));
+        }
+        Ok(out)
+    }
+
     /// How many files have a saved checksum.
     pub fn count_files(&self, job: JobId) -> Result<u64> {
         self.conn.query_row("SELECT COUNT(*) FROM files WHERE job_id=?1", [job], |r| r.get::<_, i64>(0)).map(|n| n as u64).map_err(se)
@@ -522,6 +609,58 @@ mod tests {
         assert_eq!(found.rows.len(), 1, "search is case-insensitive and treats % literally");
         let both = s.run_log(run, &LogQuery { kind: Some("warning".into()), search: Some("f20".into()), limit: 10, ..Default::default() }).unwrap();
         assert_eq!(both.total, 1);
+    }
+
+    #[test]
+    fn restore_tests_are_kept_scheduled_and_sampled() {
+        let s = Store::open_memory().unwrap();
+        let mut j = Job { id: 0, name: "a".into(), folders: vec![FolderPair { source: std::env::temp_dir().join("s").to_string_lossy().into(), dest: "d".into() }], dest_root: std::env::temp_dir().join("n").to_string_lossy().into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
+        s.save_job(&mut j).unwrap();
+        assert_eq!(s.restore_test_schedule(j.id).unwrap(), Schedule::Monthly { day: 1, hour: 4, minute: 0 });
+        s.set_restore_test_schedule(j.id, &Schedule::Manual).unwrap();
+        assert_eq!(s.restore_test_schedule(j.id).unwrap(), Schedule::Manual, "off stays off");
+        for i in 0..40u64 {
+            let size = if i == 0 { 10_000 } else { 10 };
+            s.upsert_file(j.id, &format!("d/f{i}"), &FileRec { size, mtime: 1, hash: format!("h{i}") }, 1).unwrap();
+        }
+        let pick = s.sample_files(j.id, 25, 1_000, 200).unwrap();
+        assert_eq!(pick.len(), 20, "budget of 200 bytes holds 20 files of 10");
+        assert!(pick.iter().all(|(p, r)| r.size == 10 && p.starts_with("d/f")), "the big file is never picked");
+        let all = s.sample_files(j.id, 100, u64::MAX, u64::MAX).unwrap();
+        assert_eq!(all.len(), 40);
+        let t = s.begin_restore_test(j.id, 100, "schedule").unwrap();
+        assert_eq!(s.last_restore_test_started(j.id).unwrap(), Some(100));
+        s.finish_restore_test(t, 110, VerifyStatus::Ok, &RestoreTestReport { sampled: 2, restored: 2, passed: 2, ..Default::default() }, None).unwrap();
+        let l = s.list_restore_tests(j.id, 5).unwrap();
+        assert_eq!((l.len(), l[0].status, l[0].report.passed, l[0].trigger.as_str()), (1, VerifyStatus::Ok, 2, "schedule"));
+        let t2 = s.begin_restore_test(j.id, 200, "manual").unwrap();
+        assert_eq!(s.recover_interrupted_restore_tests(300).unwrap(), 1);
+        assert_eq!(s.list_restore_tests(j.id, 1).unwrap()[0].id, t2);
+        assert_eq!(s.prune_restore_tests(1).unwrap(), 1);
+        s.delete_job(j.id).unwrap();
+        assert!(s.list_restore_tests(j.id, 5).unwrap().is_empty());
+        assert_eq!(s.restore_test_schedule(j.id).unwrap(), Schedule::default_restore_test());
+    }
+
+    #[test]
+    fn a_stalled_run_keeps_its_ending_when_its_thread_comes_back() {
+        let s = Store::open_memory().unwrap();
+        let run = s.begin_run(1, 10).unwrap();
+        s.log(run, &LogRow { seq: 4, ts: 10, kind: "new".into(), path: "a".into(), detail: None, size: Some(1) }).unwrap();
+        let stats = RunStats { copied: 1, ..Default::default() };
+        assert!(s.mark_stalled(run, 1000, &stats, "Stalled: no progress", "/src/big.mov", "No progress for 15 minutes").unwrap());
+        assert!(!s.mark_stalled(run, 1001, &stats, "again", "", "").unwrap(), "only once");
+        // The engine finishing late does not overwrite it.
+        s.finish_run(run, 2000, RunStatus::Cancelled, &RunStats::default(), None).unwrap();
+        let r = s.list_runs(1, 1).unwrap().remove(0);
+        assert_eq!((r.status, r.finished, r.stats.copied, r.message.as_deref()), (RunStatus::Failed, Some(1000), 1, Some("Stalled: no progress")));
+        let log = s.run_log(run, &LogQuery { limit: 10, ..Default::default() }).unwrap();
+        let tail: Vec<_> = log.rows.iter().map(|r| (r.seq, r.kind.as_str(), r.path.as_str())).collect();
+        assert_eq!(tail, [(4, "new", "a"), (5, "error", "/src/big.mov"), (6, "run", "")]);
+        // A finished run is never marked stalled.
+        let done = s.begin_run(1, 3000).unwrap();
+        s.finish_run(done, 3001, RunStatus::Ok, &RunStats::default(), None).unwrap();
+        assert!(!s.mark_stalled(done, 4000, &RunStats::default(), "x", "", "").unwrap());
     }
 
     #[test]

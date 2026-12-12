@@ -14,6 +14,7 @@ const fmtDur = ms => { const t = Math.round((ms || 0) / 1000); if (!t) return ms
 const runMs = r => r.stats.duration_ms || (r.finished ? (r.finished - r.started) * 1000 : 0);
 const triggerText = t => ({ schedule: 'Started by schedule', manual: 'Started by you' }[t] || '');
 const isDest = m => /^destination not ready/i.test(m || '');
+const isStalled = m => /^stalled:/i.test(m || '');
 const isWin = /Windows/.test(navigator.userAgent);
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || 'folder';
 const hhmm = s => `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`;
@@ -168,6 +169,7 @@ function resultPill(r) {
   const s = r.stats, bits = [];
   if (r.status === 'running') return '<span class="pill run">Running</span>';
   if (r.status === 'ok') return '<span class="pill ok">Synced</span>';
+  if (r.status === 'failed' && isStalled(r.message)) return '<span class="pill bad-p">Stalled</span> <span class="note">No progress, so Backer stopped it</span>';
   if (r.status === 'failed') return `<span class="pill bad-p">Failed</span> <span class="note">${esc(isDest(r.message) ? 'NAS not reachable' : r.message || '')}</span>`;
   if (r.status === 'cancelled') return '<span class="pill warn">Cancelled</span> <span class="note">Stopped before it finished</span>';
   if (s.warnings) bits.push(`${fmtN(s.warnings)} couldn’t be read`);
@@ -189,6 +191,7 @@ async function renderDetail(id) {
   $('#main').innerHTML = `<div class="sub"><a href="#" data-back>Jobs</a> / ${esc(j.job.name)}</div>
     <div class="row"><h1 style="flex:1">${esc(j.job.name)} ${statusPill(j)}</h1><button data-test="${id}">Test NAS</button><button data-verify="${id}">Verify backup</button><button data-browse="${id}">Browse and restore</button><button class="danger-o" data-delete="${id}">Delete job</button><button class="pri" data-run="${id}">Run now</button></div>
     ${integrityUi.card(j.integrity, id, checks)}
+    ${restoreTestUi.card(j.restore_test, id, !!(j.integrity && j.integrity.files))}
     <div class="card"><div class="sub">Folders</div>${j.job.folders.map(f => `<div class="mono">${esc(f.source)} → ${esc(f.dest)}</div>`).join('')}<div class="sub" style="margin-top:8px">Schedule: ${schedText(j.job.schedule)} · Next: ${fmtTime(j.next_run)}</div></div>
     <div class="card"><div class="row"><div class="sub" style="flex:1">Left out</div><button class="link" data-excl="${id}">Edit…</button></div>${(j.job.exclude_names || []).length ? `<div class="mono">${j.job.exclude_names.map(esc).join(' · ')}</div>` : '<div class="dim">Nothing besides system files such as .DS_Store and Thumbs.db.</div>'}</div>
     ${last ? `<div class="card strip"><div><div class="lbl">Last backup</div><div class="big">${fmtTime(last.started)}</div><div>${resultPill(last)}</div></div><div><div class="lbl">Last ${Math.min(15, runs.length)} runs · taller means more copied</div>${sparkline(runs)}</div></div>` : ''}
@@ -237,6 +240,7 @@ async function renderRun(id) {
   else if (r.status === 'ok') banner = ['ok', 'Backed up with nothing to look at', `${fmtN(s.copied)} file${s.copied === 1 ? '' : 's'} copied, ${fmtN(s.unchanged)} already on your NAS. Nothing was removed from it.`];
   else if (r.status === 'warnings') banner = ['wn', `Finished with ${fmtN(issues)} thing${issues === 1 ? '' : 's'} to look at`, `Everything else was copied. ${fmtN(s.copied)} file${s.copied === 1 ? '' : 's'} are now on your NAS, and nothing was removed from it.`];
   else if (r.status === 'cancelled') banner = ['wn', 'Stopped before it finished', `${fmtN(s.copied)} file${s.copied === 1 ? '' : 's'} were copied and are safe on your NAS. Nothing was removed from it.`];
+  else if (isStalled(r.message)) banner = ['er', 'Backup stalled, so Backer stopped it', `${r.message.replace(/^stalled: /i, '').replace(/^./, c => c.toUpperCase())}. ${s.copied ? `${fmtN(s.copied)} files were copied before it stopped and are safe on your NAS.` : 'Nothing was removed from your NAS.'} Backer will try again at the next scheduled time.`];
   else banner = ['er', isDest(r.message) ? 'Backup didn’t run: your NAS wasn’t reachable' : 'Backup didn’t finish', s.copied ? `${fmtN(s.copied)} files were copied before it stopped. Nothing was removed from your NAS.` : 'Nothing was copied and nothing was removed from your NAS. Backer will try again at the next scheduled time.'];
   const sub = [triggerText(s.trigger), runLive ? '' : `took ${fmtDur(runMs(r)) === '—' ? 'under a second' : fmtDur(runMs(r))}`, r.finished ? `finished ${fmtClock(r.finished)}` : ''].filter(Boolean).join(' · ');
   const dash = v => nothing ? '—' : v;

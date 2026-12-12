@@ -57,6 +57,8 @@ pub const CATALOG: &[&str] = &[
     // Integrity
     "backer.integrity.verify",
     "backer.integrity.schedule",
+    "backer.restore_test.run",
+    "backer.restore_test.schedule",
     "backer.health_report.toggle",
     // License
     "backer.license.activate",
@@ -129,6 +131,9 @@ pub fn agent_method(method: &str) -> Option<(&'static str, Signal)> {
         "start_verification" => ("backer.integrity.verify", Used),
         "cancel_verification" => ("backer.integrity.verify", Abandoned),
         "set_verify_schedule" => ("backer.integrity.schedule", Used),
+        "start_restore_test" => ("backer.restore_test.run", Used),
+        "cancel_restore_test" => ("backer.restore_test.run", Abandoned),
+        "set_restore_test_schedule" => ("backer.restore_test.schedule", Used),
         "set_health_report" => ("backer.health_report.toggle", Used),
         "set_license_key" => ("backer.license.activate", Used),
         "deactivate_license" => ("backer.license.deactivate", Used),
@@ -373,7 +378,7 @@ mod tests {
 
     #[test]
     fn every_mapped_agent_call_is_in_the_catalog() {
-        for m in ["save_job", "run_job", "cancel_restore", "nas_browse", "dismiss_new_job_request", "set_verify_schedule", "set_health_report"] {
+        for m in ["save_job", "run_job", "cancel_restore", "nas_browse", "dismiss_new_job_request", "set_verify_schedule", "start_restore_test", "set_restore_test_schedule", "set_health_report"] {
             let (id, _) = agent_method(m).unwrap();
             assert!(known(id), "{id}");
         }
