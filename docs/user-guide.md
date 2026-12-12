@@ -39,6 +39,14 @@ panel. **Test now** runs one straight away; *Test automatically* changes how oft
 sends a notification only when a file does not come back intact. The test only reads the NAS and never touches your
 folders; very large files (over 1 GB) are not picked, so a test stays quick.
 
+## Weekly backup report
+Every Sunday at 10 AM Backer sends one notification that says where things stand, for example "All 4 jobs protected.
+182,410 files. Last checked Sunday. Nothing skipped." A job counts as protected when it is not paused, its last backup
+finished, its last check found nothing wrong, and it has backed up within a week (a month for jobs you run by hand, or
+your own *alert after* setting). Any job that is not is named in the report. The same report is a card on the Jobs
+page and the first line of the menu bar menu, and an AI assistant can ask for it with `backup_health`. Turn the
+notification off under **Settings, Weekly report**. Problems are still reported straight away.
+
 ## Trial and license
 The trial has every feature for 14 days. After that backups stop; history, Verify and restore keep working. Enter your
 key under Settings. A key covers every 1.x version.

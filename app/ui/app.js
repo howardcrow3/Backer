@@ -148,7 +148,8 @@ async function render() {
   }
 }
 
-function renderJobs(jobs, pending) {
+async function renderJobs(jobs, pending) {
+  const report = jobs.length ? await call('health_report').catch(() => null) : null;
   const rows = jobs.map(j => `<tr>
     <td><a href="#" data-open="${j.job.id}"><b>${esc(j.job.name)}</b></a></td>
     <td>${statusPill(j)}</td><td class="nw">${integrityUi.cell(j)}</td><td>${schedText(j.job.schedule)}</td>
@@ -157,6 +158,7 @@ function renderJobs(jobs, pending) {
       <button class="link" data-pause="${j.job.id}" data-p="${j.job.paused}">${j.job.paused ? 'Resume' : 'Pause'}</button></td></tr>`).join('');
   $('#main').innerHTML = `<div class="row"><div style="flex:1"><h1>Jobs</h1><div class="sub">Backups of folders on this Mac to your NAS.</div></div><button class="pri" id="new">New job</button></div>
     ${pending ? `<div class="banner">${pending} files were deleted from your Mac. They are still on the NAS. <a href="#deleted" data-go="deleted">Review</a></div>` : ''}
+    ${healthReportUi.card(report)}
     ${integrityUi.health(jobs)}
     ${jobs.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Integrity</th><th>Schedule</th><th>Next run</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="card">No backup jobs yet. Create one to get started.</div>'}`;
   $('#new').onclick = () => wizard();
@@ -453,7 +455,8 @@ async function renderSettings() {
   if (STORE) {
     const lic = await call('license_status');
     const dbb = await call('db_backup_status').catch(() => null);
-    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div>${dbBackupUi.html(dbb)}${usageUi.html()}${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
+    const hr = await call('health_report').catch(() => null);
+    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div>${healthReportUi.settingsHtml(hr)}${dbBackupUi.html(dbb)}${usageUi.html()}${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
     wireDbBackup();
     const cb = $('#loginitem'), note = $('#loginnote');
     const show = st => { cb.checked = st === 'on' || st === 'approval'; note.textContent = st === 'approval' ? 'Allow Backer in System Settings, General, Login Items.' : ''; };
@@ -466,8 +469,9 @@ async function renderSettings() {
   const cfg = await T.core.invoke('mcp_config').catch(() => '');
   const lic = await call('license_status');
   const dbb = await call('db_backup_status').catch(() => null);
-  $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-updates">Updates</h2><div class="card">Backer ${esc(await appVersion())}</div><div class="row"><button data-checkupdate>Check for updates</button></div>${loginHtml()}${dbBackupUi.html(dbb)}${usageUi.html()}<h2 id="s-assistants">AI assistants (MCP)</h2>
-    <div class="sub">Approved assistants can see jobs, run them, pause them, change schedules and delete a whole job (they must give its exact name), and ask you to set up a new job (you choose the folders, NAS and times). They cannot delete files from the NAS, or choose or change folders or destinations.</div>
+  const hr = await call('health_report').catch(() => null);
+  $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-updates">Updates</h2><div class="card">Backer ${esc(await appVersion())}</div><div class="row"><button data-checkupdate>Check for updates</button></div>${loginHtml()}${healthReportUi.settingsHtml(hr)}${dbBackupUi.html(dbb)}${usageUi.html()}<h2 id="s-assistants">AI assistants (MCP)</h2>
+    <div class="sub">Approved assistants can see jobs and the backup report ("am I backed up?"), run them, pause them, change schedules and delete a whole job (they must give its exact name), and ask you to set up a new job (you choose the folders, NAS and times). They cannot delete files from the NAS, or choose or change folders or destinations.</div>
     ${clients.length ? `<table><thead><tr><th>Program</th><th>Status</th><th>Last used</th><th></th></tr></thead><tbody>${clients.map(c => `<tr><td>${esc(c.client.name)}<div class="mono" style="color:var(--ink-muted)">${esc(c.identity.slice(0, 60))}</div></td><td>${c.client.approved ? '<span class="pill ok">Approved</span>' : '<span class="pill warn">Waiting for you</span>'}</td><td>${fmtTime(c.client.last_used)}</td>
       <td style="text-align:right">${c.client.approved ? '' : `<button class="pri" data-approve="${esc(c.identity)}">Allow</button> `}<button data-revoke="${esc(c.identity)}">${c.client.approved ? 'Revoke' : 'Deny'}</button></td></tr>`).join('')}</tbody></table>` : '<div class="card">No assistant has tried to connect.</div>'}
     <h2>Connect an assistant</h2>

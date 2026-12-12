@@ -219,3 +219,5 @@ table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;heigh
 .ih-when{margin:4px 0 0}
 td.nw{white-space:nowrap}
 .rt-line{margin-top:4px;font-size:13px}.rt-line.er{color:var(--danger)}
+.hreport{border-left:4px solid var(--accent)}.hreport.wn{border-left-color:var(--danger)}
+.hr-head{font-size:15px;font-weight:600;margin-top:2px}.hr-att{margin:6px 0 0;padding-left:18px}
