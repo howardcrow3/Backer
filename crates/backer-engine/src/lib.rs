@@ -15,6 +15,11 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[".DS_Store", ".localized", ".Trashes", "
 
 pub trait Progress {
     fn update(&self, _stats: &RunStats) {}
+    /// The run has been recorded under this id; everything after this point counts as progress.
+    fn started(&self, _run: i64) {}
+    /// What the run is doing right now (`doing` is a short phrase such as "copying"), so a run that stops
+    /// moving can say where it stopped.
+    fn at(&self, _doing: &'static str, _path: &str) {}
 }
 pub struct NoProgress;
 impl Progress for NoProgress {}
@@ -132,6 +137,8 @@ pub fn run_job_as(
     let mut failure: Option<String> = None;
     let mut cancelled = false;
     lg.ev("run", "", Some(match trigger { Trigger::Manual => "Backup started by you", Trigger::Schedule => "Backup started by schedule" }), None)?;
+    progress.started(run);
+    progress.at("connecting to the NAS", &job.dest_root);
 
     // Refuse to run against an unmounted or wrong destination.
     if let Err(e) = conn.check_ready() {
@@ -150,6 +157,7 @@ pub fn run_job_as(
         let root = Path::new(&pair.source);
         let folder_started = Instant::now();
         let mut fs = FolderStat { source: pair.source.clone(), ..Default::default() };
+        progress.at("reading the folder", &pair.source);
         if !root.is_dir() {
             stats.errors += 1;
             fs.issues += 1;
@@ -199,6 +207,7 @@ pub fn run_job_as(
             }
             stats.scanned += 1;
             fs.scanned += 1;
+            progress.at("checking", &entry.path().to_string_lossy());
             let rel = match entry.path().strip_prefix(root) {
                 Ok(r) => r.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"),
                 Err(_) => continue,
@@ -245,6 +254,7 @@ pub fn run_job_as(
                     let _ = conn.remove_temp(&t);
                 }
             }
+            progress.at("copying", &entry.path().to_string_lossy());
             let temp_seq = lg.next_seq();
             match conn.put_file(entry.path(), &dest_path, run, temp_seq) {
                 Ok(put) => {
@@ -578,6 +588,38 @@ mod tests {
 
     fn go(e: &Env, now: i64) -> RunSummary {
         run_job(&e.store, &e.conn, &e.job, now, &AtomicBool::new(false), &NoProgress).unwrap()
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        run: std::cell::Cell<i64>,
+        at: std::cell::RefCell<Vec<(&'static str, String)>>,
+    }
+    impl Progress for Seen {
+        fn started(&self, run: i64) {
+            self.run.set(run);
+        }
+        fn at(&self, doing: &'static str, path: &str) {
+            self.at.borrow_mut().push((doing, path.to_string()));
+        }
+    }
+
+    #[test]
+    fn progress_hears_the_run_id_and_where_the_run_is() {
+        let e = env();
+        fs::write(e.src.join("a.txt"), b"aaa").unwrap();
+        let seen = Seen::default();
+        let r = run_job(&e.store, &e.conn, &e.job, 1, &AtomicBool::new(false), &seen).unwrap();
+        assert_eq!(seen.run.get(), r.id);
+        let at = seen.at.borrow();
+        let doing: Vec<&str> = at.iter().map(|(d, _)| *d).collect();
+        assert_eq!(doing, ["connecting to the NAS", "reading the folder", "checking", "copying"]);
+        assert!(at[3].1.ends_with("a.txt"), "{:?}", at[3]);
+        // Unchanged files are still checked, so a long run of them counts as progress.
+        let seen = Seen::default();
+        run_job(&e.store, &e.conn, &e.job, 2, &AtomicBool::new(false), &seen).unwrap();
+        assert_eq!(seen.at.borrow().iter().filter(|(d, _)| *d == "checking").count(), 1);
+        assert_eq!(seen.at.borrow().iter().filter(|(d, _)| *d == "copying").count(), 0);
     }
 
     #[test]
