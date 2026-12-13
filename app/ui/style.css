@@ -1,5 +1,6 @@
 /* Backer on Turtlebox UI (github.com/howardcrow3/turtlebox-ui, vendored in ./turtlebox-ui).
-   Role tokens only: --paper --sidebar --surface --hover --selected --line --ink --body --muted --control --accent --accent-soft --danger --ok.
+   Role tokens only: --paper --sidebar --surface --hover --selected --line --ink --body --muted --control --accent --accent-soft --danger --ok --ok-soft --on-ok --ok-dot.
+   Status colors follow turtlebox-ui docs/DESIGN.md: healthy is green (forest --ok for large marks, bright --ok-dot for small dots), running stays gold.
    Compact density: 13px body, 26px buttons, 30px table rows. Gold is a fill, never text. Light and dark follow the system unless the user picks one.
    Fonts are bundled in ./fonts (SIL OFL, see fonts/OFL.txt) so the app never loads anything from the network. */
 @font-face{font-family:"Inter";src:url(fonts/Inter-Light.woff2) format("woff2");font-weight:300;font-display:swap}
@@ -75,11 +76,11 @@ tr:not(.th):hover td{background:var(--hover)}
 td b,td a b{font-weight:500;color:var(--ink)}
 th:first-child,td:first-child{padding-left:4px}
 
-/* Status: a dot beside a word. Gold fill = safe or running, hollow = waiting or paused, danger = needs attention. */
+/* Status: a dot beside a word. Green fill = safe, gold fill = running, hollow = waiting or paused, danger = needs attention. */
 .pill{display:inline-flex;align-items:center;gap:7px;white-space:nowrap;color:var(--ink);font-size:12.5px}
 .pill::before{content:"";width:7px;height:7px;border-radius:50%;box-sizing:border-box;flex-shrink:0}
-.ok::before,.run::before{background:var(--accent)}
-.pill.ok::before,.pill.run::before{background:var(--accent)}
+.ok::before{background:var(--ok-dot)}.run::before{background:var(--accent)}
+.pill.ok::before{background:var(--ok-dot)}.pill.run::before{background:var(--accent)}
 .warn::before,.idle::before{border:1.5px solid var(--control)}
 .idle{color:var(--body)}
 .bad-p{color:var(--danger)}.pill.bad-p::before{background:var(--danger)}
@@ -124,7 +125,7 @@ table.hist tr.click{cursor:pointer}.chev{color:var(--muted);text-align:right;wid
 .banner2 b{font:600 15px/1.35 var(--sans);letter-spacing:-.02em;color:var(--ink);display:flex;align-items:center;gap:10px}
 .banner2 b::before{content:"";width:9px;height:9px;border-radius:50%;flex-shrink:0;box-sizing:border-box}
 .banner2 span{color:var(--body);font-size:13px}
-.banner2.ok b::before,.banner2.run b::before{background:var(--accent)}
+.banner2.ok b::before{background:var(--ok-dot)}.banner2.run b::before{background:var(--accent)}
 .banner2.wn b::before{border:1.5px solid var(--control)}
 .banner2.er b{color:var(--danger)}.banner2.er b::before{background:var(--danger)}
 .tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
@@ -171,13 +172,14 @@ table.num-table{margin-top:0}
 table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;height:auto}table.about td{word-break:break-word}table.about td.mono button{margin-left:6px}
 
 /* Backup integrity: the seal, the panel at the top of a job, and Backup health on the Jobs page.
-   Gold disc and check = every copy matched, danger = problems found, hollow = stopped or could not finish,
+   Green disc and check = every copy matched, gold arc = checking, danger = problems found, hollow = stopped or could not finish,
    dashed = not checked yet. The left edge and a soft wash carry the same state across the card. */
 .seal{flex:none;display:block;overflow:visible}
 .seal .ring{fill:none;stroke:var(--accent);stroke-width:1.5;opacity:.6}
 .seal .disc{fill:var(--accent)}
 .seal .g{fill:none;stroke:var(--on-accent);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
 .seal .gd{fill:var(--on-accent)}
+.seal.s-ok .ring{stroke:var(--ok)}.seal.s-ok .disc{fill:var(--ok)}.seal.s-ok .g{stroke:var(--on-ok)}.seal.s-ok .gd{fill:var(--on-ok)}
 .seal.s-problems .ring{stroke:var(--danger)}.seal.s-problems .disc{fill:var(--danger)}
 .seal.s-problems .g{stroke:var(--paper)}.seal.s-problems .gd{fill:var(--paper)}
 .seal.s-failed .ring,.seal.s-cancelled .ring,.seal.s-off .ring,.seal.s-never .ring{stroke:var(--control);opacity:1}
@@ -190,9 +192,10 @@ table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;heigh
 
 .ihero,.health{position:relative;overflow:hidden;padding:16px 20px 16px 22px;border-radius:var(--r-lg);margin:12px 0}
 .ihero::before,.health::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--accent)}
+.st-ok::before{background:var(--ok)}
 .st-problems::before{background:var(--danger)}
 .st-failed::before,.st-cancelled::before,.st-never::before,.st-off::before{background:var(--control)}
-.ihero.st-ok,.health.st-ok{background:linear-gradient(100deg,var(--accent-soft),var(--surface) 60%)}
+.ihero.st-ok,.health.st-ok{background:linear-gradient(100deg,var(--ok-soft),var(--surface) 60%)}
 .ihero.st-running,.health.st-running{background:linear-gradient(100deg,color-mix(in srgb,var(--accent-soft) 55%,var(--surface)),var(--surface) 60%)}
 .ihero.st-problems,.health.st-problems{background:linear-gradient(100deg,color-mix(in srgb,var(--danger) 14%,var(--surface)),var(--surface) 60%);border-color:color-mix(in srgb,var(--danger) 45%,var(--line))}
 .ih-top,.health{display:flex;align-items:center;gap:18px}
@@ -210,7 +213,7 @@ table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;heigh
 .ih-ctl{flex:1}.ih-ctl select{width:auto}
 .ih-hist{display:flex;align-items:center;gap:10px;flex:none}
 .dots{display:inline-flex;gap:5px}
-.dots i{width:10px;height:10px;border-radius:50%;box-sizing:border-box;background:var(--accent)}
+.dots i{width:10px;height:10px;border-radius:50%;box-sizing:border-box;background:var(--ok-dot)}
 .dots i.d-problems{background:var(--danger)}
 .dots i.d-failed,.dots i.d-cancelled{background:transparent;border:1.5px solid var(--control)}
 .ih-about{margin:10px 0 0}
@@ -219,5 +222,5 @@ table.about th{width:150px;border-top:0;vertical-align:top;padding-top:7px;heigh
 .ih-when{margin:4px 0 0}
 td.nw{white-space:nowrap}
 .rt-line{margin-top:4px;font-size:13px}.rt-line.er{color:var(--danger)}
-.hreport{border-left:4px solid var(--accent)}.hreport.wn{border-left-color:var(--danger)}
+.hreport{border-left:4px solid var(--ok)}.hreport.wn{border-left-color:var(--danger)}
 .hr-head{font-size:15px;font-weight:600;margin-top:2px}.hr-att{margin:6px 0 0;padding-left:18px}

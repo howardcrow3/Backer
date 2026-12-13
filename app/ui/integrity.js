@@ -48,7 +48,7 @@ const integrityUi = (() => {
     return `${Math.floor(d / 30)} months ago`;
   };
 
-  // The seal: a round badge that carries the result at a glance. Gold disc and check = intact, danger disc = problems,
+  // The seal: a round badge that carries the result at a glance. Green disc and check = intact, danger disc = problems,
   // hollow ring = stopped or could not finish, dashed ring = not checked yet, a filling ring while a check runs.
   const GLYPH = {
     ok: '<path d="M-7 0.5 L-2.2 5.2 L7.5 -5" class="g"/>',
