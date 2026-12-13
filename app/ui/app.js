@@ -90,14 +90,13 @@ function trialIndicator(l) {
   t.hidden = false;
 }
 
-// App updates. Checked at most every 6 hours while the window is open; the user decides when to install.
-let lastUpdateCheck = 0, pendingUpdate = null;
+// App updates. The tray app checks on its own at start and every few hours, even while this window is hidden
+// (a hidden window's timers are slowed or paused, so the window no longer checks itself). Each redraw only asks what
+// the last check found, which needs no network. The button in Settings checks now. The user decides when to install.
 async function checkForUpdate(force = false) {
   if (STORE) return null;
-  if (!force && Date.now() - lastUpdateCheck < 6 * 3600 * 1000) return pendingUpdate;
-  lastUpdateCheck = Date.now();
-  try { pendingUpdate = await T.core.invoke('check_update'); } catch (e) { if (force) throw e; }
-  return pendingUpdate;
+  if (force) return await T.core.invoke('check_update');
+  try { return await T.core.invoke('pending_update'); } catch { return null; }
 }
 async function showUpdate(force = false) {
   const u = await checkForUpdate(force);
@@ -743,6 +742,8 @@ const typingOnPage = () => {
   if (a && $('#main').contains(a) && a.matches('input:not([type=checkbox]):not([type=radio]), textarea, select')) return true;
   return !!($('#lickey') && $('#lickey').value.trim());
 };
+// Opening the window from the tray shows a waiting update at once, even on a page the redraw skips.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) showUpdate().catch(() => {}); });
 render(); usageUi.notice(); timer = setInterval(() => { if (!$('#dlg').open && !browse && (!runId || runLive) && !typingOnPage()) render(); }, 3000);
 // A backer://activate link from the purchase email was opened: the app already tried the key, so say what happened.
 T.event.listen('license-link', e => { toast(e.payload.message, !e.payload.ok); render(); });
