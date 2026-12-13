@@ -15,6 +15,8 @@ mod feedback;
 #[cfg(feature = "direct")]
 mod old_id;
 mod tray_dot;
+#[cfg(feature = "direct")]
+mod update_watch;
 mod usage;
 
 use backer_license::usage::Signal as usage_signal;
@@ -303,7 +305,7 @@ fn run_all() {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Clone, PartialEq)]
 #[cfg_attr(feature = "mas", allow(dead_code))]
 struct UpdateInfo {
     version: String,
@@ -317,16 +319,82 @@ fn updater_ready(app: &AppHandle) -> bool {
     app.config().plugins.0.get("updater").and_then(|c| c["pubkey"].as_str()).map(|k| !k.is_empty() && !k.contains("REPLACE")).unwrap_or(false)
 }
 
-/// Ask the update server whether a newer version exists. `None` means up to date (or updates are not set up yet).
+/// The newest version found by the last check that worked, for the window's banner and the tray menu.
 #[cfg(feature = "direct")]
-#[tauri::command]
-async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    if !updater_ready(&app) {
+static PENDING_UPDATE: std::sync::Mutex<Option<UpdateInfo>> = std::sync::Mutex::new(None);
+
+/// The tray menu and its "new version" line, which is added to the menu only while an update is waiting.
+#[cfg(feature = "direct")]
+struct UpdateMenu {
+    menu: Menu<tauri::Wry>,
+    item: MenuItem<tauri::Wry>,
+    shown: std::sync::atomic::AtomicBool,
+}
+
+/// Ask the update server whether a newer version exists, and remember the answer. `None` means up to date (or
+/// updates are not set up yet).
+#[cfg(feature = "direct")]
+async fn check_now(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
+    if !updater_ready(app) {
         return Ok(None);
     }
     let up = app.updater().map_err(|e| e.to_string())?;
     let found = up.check().await.map_err(|e| format!("Could not check for updates: {e}"))?;
-    Ok(found.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone() }))
+    let info = found.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone() });
+    *PENDING_UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = info.clone();
+    show_update_in_tray(app, info.as_ref());
+    Ok(info)
+}
+
+/// Most of the time the window is hidden, so the tray menu also says when a new version is waiting.
+#[cfg(feature = "direct")]
+fn show_update_in_tray(app: &AppHandle, info: Option<&UpdateInfo>) {
+    use std::sync::atomic::Ordering;
+    let Some(m) = app.try_state::<UpdateMenu>() else { return };
+    match info {
+        Some(u) => {
+            let _ = m.item.set_text(format!("Backer {} is available. Open to install…", u.version));
+            if !m.shown.swap(true, Ordering::SeqCst) {
+                let _ = m.menu.insert(&m.item, 2); // under the status line and its separator, above "Open Backer"
+            }
+        }
+        None => {
+            if m.shown.swap(false, Ordering::SeqCst) {
+                let _ = m.menu.remove(&m.item);
+            }
+        }
+    }
+}
+
+/// Check now, from Settings > Check for updates.
+#[cfg(feature = "direct")]
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
+    check_now(&app).await
+}
+
+/// What the last automatic or manual check found, without going to the network. The window asks on every redraw.
+#[cfg(feature = "direct")]
+#[tauri::command]
+fn pending_update() -> Option<UpdateInfo> {
+    PENDING_UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Check at start and then regularly for as long as the tray app runs, whether or not the window is open.
+#[cfg(feature = "direct")]
+fn watch_for_updates(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(update_watch::FIRST);
+        let mut schedule = update_watch::Schedule::default();
+        loop {
+            let now = std::time::SystemTime::now();
+            if schedule.due(now) {
+                let ok = tauri::async_runtime::block_on(check_now(&app)).is_ok();
+                schedule.record(now, ok);
+            }
+            std::thread::sleep(update_watch::TICK);
+        }
+    });
 }
 
 /// Download the update, stop the background agent (so its file can be replaced), install, and restart.
@@ -353,6 +421,12 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn check_update() -> Result<Option<UpdateInfo>, String> {
     Ok(None)
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn pending_update() -> Option<UpdateInfo> {
+    None
 }
 
 #[cfg(feature = "mas")]
@@ -464,7 +538,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![agent_call, mcp_config, save_text_file, open_purchase_page, check_update, install_update, edition, remember_folders, login_item, set_login_item, feedback::feedback_available, feedback::send_feedback, usage::usage_mark, usage::usage_status, usage::usage_notice_seen, about::app_info, about::open_link, about::open_data_folder])
+        .invoke_handler(tauri::generate_handler![agent_call, mcp_config, save_text_file, open_purchase_page, check_update, pending_update, install_update, edition, remember_folders, login_item, set_login_item, feedback::feedback_available, feedback::send_feedback, usage::usage_mark, usage::usage_status, usage::usage_notice_seen, about::app_info, about::open_link, about::open_data_folder])
         .setup(|app| {
             ensure_agent();
             usage::start();
@@ -492,6 +566,13 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit Backer and stop backups…", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&status, &top, &open, &run, &sep, &quit])?;
+            // Shown only while a new version is waiting; see show_update_in_tray.
+            #[cfg(feature = "direct")]
+            {
+                let item = MenuItem::with_id(app, "update", "A new version of Backer is available…", true, None::<&str>)?;
+                app.manage(UpdateMenu { menu: menu.clone(), item, shown: Default::default() });
+                watch_for_updates(app.handle().clone());
+            }
             let base = app.default_window_icon().unwrap().clone();
             let (rgba, iw, ih) = (base.rgba().to_vec(), base.width(), base.height());
             TrayIconBuilder::with_id("main")
@@ -508,7 +589,7 @@ fn main() {
                     }
                 })
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
-                    "open" => show_main(app),
+                    "open" | "update" => show_main(app),
                     "run_all" => run_all(),
                     "quit" => confirm_quit(app),
                     _ => {}
