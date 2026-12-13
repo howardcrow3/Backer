@@ -1,5 +1,6 @@
 /* Backer on Turtlebox UI (github.com/howardcrow3/turtlebox-ui, vendored in ./turtlebox-ui).
-   Role tokens only: --paper --sidebar --surface --hover --selected --line --ink --body --muted --control --accent --accent-soft --danger --ok.
+   Role tokens only: --paper --sidebar --surface --hover --selected --line --ink --body --muted --control --accent --accent-soft --danger --ok --ok-soft --on-ok --ok-dot.
+   Status colors follow turtlebox-ui docs/DESIGN.md: healthy is green (forest --ok for large marks, bright --ok-dot for small dots), running stays gold.
    Compact density: 13px body, 26px buttons, 30px table rows. Gold is a fill, never text. Light and dark follow the system unless the user picks one.
    Fonts are bundled in ./fonts (SIL OFL, see fonts/OFL.txt) so the app never loads anything from the network. */
 @font-face{font-family:"Inter";src:url(fonts/Inter-Light.woff2) format("woff2");font-weight:300;font-display:swap}
@@ -11,12 +12,7 @@
   --font-sans:var(--sans);--border-control:var(--control);--ink-muted:var(--body);--line-strong:var(--control);
   --surface-100:var(--paper);--surface-200:var(--paper);--surface-300:var(--surface);--focus:var(--ink);
   --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;
-  /* Healthy = green. Large marks (seal, card edge and wash) use the palette's forest --ok; small status dots use a
-     brighter green so they stay visible at 6-10px. Running stays gold so it never looks the same as healthy. */
-  --ok-dot:#34c759;--on-ok:#f7f3ea;--ok-soft:#dfe9dc;
 }
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--ok-dot:#30d158;--on-ok:#1c1c1c;--ok-soft:#25332a}}
-:root[data-theme="dark"],.tb-dark{--ok-dot:#30d158;--on-ok:#1c1c1c;--ok-soft:#25332a}
 
 [hidden]{display:none!important}
 body{margin:0;font:400 13px/1.55 var(--sans);color:var(--body);background:var(--paper);-webkit-font-smoothing:antialiased;font-synthesis:none}
