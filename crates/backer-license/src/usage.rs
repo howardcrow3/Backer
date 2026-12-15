@@ -16,6 +16,25 @@ use serde_json::{json, Value};
 
 pub const USAGE_URL: &str = "https://feedback.turtlebox.studio/v1/usage";
 
+/// Our own computers (the High Turtle team's) send no usage statistics, so they don't show up as installs on the
+/// funnel dashboard. A computer is ours when the file `.turtlebox-internal` exists in the user's home folder
+/// (macOS/Linux: `touch ~/.turtlebox-internal`; Windows PowerShell: `New-Item $HOME\.turtlebox-internal`).
+/// The same marker works for Backer, CeeVee and Golden.
+pub const INTERNAL_MARKER: &str = ".turtlebox-internal";
+
+/// True on a computer marked as ours (see [`INTERNAL_MARKER`]).
+pub fn our_machine() -> bool {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+    home.map(|h| our_machine_in(std::path::Path::new(&h))).unwrap_or(false)
+}
+
+/// [`our_machine`] for a given home folder.
+pub fn our_machine_in(home: &std::path::Path) -> bool {
+    home.join(INTERNAL_MARKER).exists()
+}
+
 /// Every feature id Backer reports. A pull request that adds a feature adds its id here in the same change.
 /// Ids are never reused for something else.
 pub const CATALOG: &[&str] = &[
@@ -450,5 +469,15 @@ mod tests {
     fn state_file_from_an_earlier_build_still_loads() {
         let s: State = serde_json::from_str(r#"{"enabled": false, "notice_seen": true}"#).unwrap();
         assert!(s.notice_seen);
+    }
+
+    #[test]
+    fn internal_marker_marks_our_machine() {
+        let dir = std::env::temp_dir().join(format!("ht-internal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!our_machine_in(&dir));
+        std::fs::write(dir.join(INTERNAL_MARKER), b"").unwrap();
+        assert!(our_machine_in(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
