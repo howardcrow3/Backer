@@ -85,6 +85,10 @@ pub fn start() {
 
 fn send_if_due() {
     let today = usage::today_utc();
+    // Our own computers send nothing (usage::our_machine, ~/.turtlebox-internal).
+    if usage::our_machine() {
+        return;
+    }
     // Nothing is sent until the user has accepted the terms (first-run step), which include these statistics.
     if !with(|s| (s.due(&today) && s.notice_seen, false)) {
         return;
