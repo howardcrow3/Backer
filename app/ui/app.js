@@ -77,17 +77,15 @@ async function showLicense() {
   b.innerHTML = `<span>${l.state === 'expired' ? 'Your free trial has ended, so backups are paused. Your backed-up files and history are untouched.' : `Your free trial ends in ${l.days_left} day${l.days_left === 1 ? '' : 's'}.`}</span> <button class="pri" data-buy>Buy Backer</button> <button data-go="settings">Enter a key</button>`;
 }
 
-// Trial and license status in the account pill (second line) and the license block at the top of its menu.
+// Trial and license status in the account pill (second line) and the tag in the menu's header row. Buy shows in the
+// header only near the end of the trial or after it; Enter a key is in Settings, License (the tag opens it).
 function trialIndicator(l) {
-  const t = $('#trial'), p = $('#pill-lic'); if (!t || !p) return;
-  if (l.store || l.state === 'licensed' || l.state === 'grace') { t.hidden = true; p.textContent = l.state === 'grace' ? 'Confirming license' : 'Licensed'; p.className = 's'; return; }
-  const ended = l.state === 'expired', soon = !ended && l.days_left <= 5;
-  const left = `${l.days_left} day${l.days_left === 1 ? '' : 's'} left`;
-  p.textContent = ended ? 'Trial ended · paused' : `Trial · ${left}`;
-  p.className = 's' + (ended ? ' ended' : soon ? ' soon' : '');
-  t.className = 'lic' + (ended ? ' ended' : '');
-  t.innerHTML = `<div class="t-days">${ended ? 'Your free trial has ended' : `Free trial · ${left}`}</div><div class="t-sub">${ended ? 'Backups are paused until you enter a license key.' : 'Everything works during the trial.'}</div><button class="pri" data-buy>Buy Backer</button><button data-go="settings" data-sec="license">Enter a key</button>`;
-  t.hidden = false;
+  const p = $('#pill-lic'), tag = $('#lic-tag'), buy = $('#menu-buy'); if (!p) return;
+  const m = menuLicTag(l); if (!m) return;
+  p.textContent = m.text;
+  p.className = 's' + (m.tone === 'ok' ? '' : ' ' + m.tone);
+  if (tag) { tag.textContent = m.short; tag.title = m.text; tag.className = 'tag ' + m.tone; tag.hidden = false; }
+  if (buy) buy.hidden = !m.buy;
 }
 
 // App updates. The tray app checks on its own at start and every few hours, even while this window is hidden
