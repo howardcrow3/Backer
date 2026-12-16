@@ -309,26 +309,46 @@ async function exportLog() {
 // Ticked rows on the Deleted files page. The page redraws every few seconds, so the ticks live here, not in the DOM.
 const deletedPicked = new Set();
 const pickKey = (job, path) => `${job}\t${path}`;
+// The shared Turtlebox list (turtlebox-ui/tb-list-dom.js), loaded as a module by list.js.
+const tbListReady = new Promise(r => window.tbList ? r() : window.addEventListener('tb-list-ready', () => r(), { once: true }));
+// The list stays mounted while the page refreshes, so focus, ticks, sort and search survive the 3-second redraw.
+let deletedList = null, deletedHost = null;
+const DELETED_COLUMNS = [
+  { id: 'dest_path', label: 'File', render: (td, d) => { td.classList.add('mono', 'tb-list-nowrap'); td.textContent = d.dest_path; td.title = d.dest_path; } },
+  { id: 'detected', label: 'Detected', kind: 'date', format: v => fmtTime(v) },
+  { id: 'size', label: 'Size', align: 'right', format: v => fmtBytes(v) },
+];
 async function renderDeleted() {
   const list = await call('list_deleted');
-  const listed = new Set(list.map(d => pickKey(d.job_id, d.dest_path)));
-  for (const k of [...deletedPicked]) if (!listed.has(k)) deletedPicked.delete(k);
-  $('#main').innerHTML = `<h1>Deleted files</h1><div class="sub">Deleted on your Mac but still on the NAS. Nothing is removed until you say so.</div>
-    ${list.length ? `<table><thead><tr><th></th><th>File</th><th>Detected</th><th>Size</th></tr></thead><tbody>${list.map(d => `<tr><td><input type="checkbox" style="width:auto;height:auto" data-job="${d.job_id}" value="${esc(d.dest_path)}" ${deletedPicked.has(pickKey(d.job_id, d.dest_path)) ? 'checked' : ''}></td><td class="mono">${esc(d.dest_path)}</td><td>${fmtTime(d.detected)}</td><td>${fmtBytes(d.size)}</td></tr>`).join('')}</tbody></table>
-    <div class="row" style="margin-top:12px"><button id="keep">Keep on NAS</button><button class="bad" id="rm">Remove from NAS…</button></div>` : '<div class="card">Nothing to review.</div>'}`;
-  document.querySelectorAll('#main input[data-job]').forEach(i => i.addEventListener('change', () => { const k = pickKey(i.dataset.job, i.value); i.checked ? deletedPicked.add(k) : deletedPicked.delete(k); }));
-  const picked = () => [...document.querySelectorAll('#main input[data-job]:checked')].map(i => ({ job: +i.dataset.job, path: i.value }));
-  const byJob = ps => ps.reduce((m, p) => ((m[p.job] ||= []).push(p.path), m), {});
-  if ($('#keep')) $('#keep').onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); deletedPicked.clear(); render(); };
-  if ($('#rm')) $('#rm').onclick = () => {
-    const ps = picked(); if (!ps.length) return;
-    const d = $('#dlg');
-    d.innerHTML = `<h1>Remove ${ps.length} file${ps.length > 1 ? 's' : ''} from the NAS?</h1><p>They will be permanently deleted from the NAS. This cannot be undone and there are no earlier versions.</p>
-      <div class="card mono">${ps.slice(0, 5).map(p => esc(p.path)).join('<br>')}${ps.length > 5 ? `<br>…and ${ps.length - 5} more` : ''}</div>
-      <div class="row" style="justify-content:flex-end"><button id="c">Cancel</button><button class="bad" id="go">Remove ${ps.length}</button></div>`;
-    d.showModal(); $('#c', d).onclick = () => d.close();
-    $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); deletedPicked.clear(); d.close(); render(); };
-  };
+  await tbListReady;
+  const rows = list.map(d => ({ ...d, key: pickKey(d.job_id, d.dest_path) }));
+  if (deletedList && deletedHost && document.body.contains(deletedHost)) { deletedList.update({ rows }); return; }
+  $('#main').innerHTML = `<h1>Deleted files</h1><div class="sub">Deleted on your Mac but still on the NAS. Nothing is removed until you say so.</div><div id="deleted-list"></div>`;
+  deletedHost = $('#deleted-list');
+  deletedList = window.tbList.mountList(deletedHost, {
+    rows, columns: DELETED_COLUMNS, key: d => d.key, label: 'Deleted files', noun: 'file', search: 'Filter by name or folder',
+    selectable: true, selected: new Set(deletedPicked), sort: { by: 'detected', dir: 'desc' },
+    emptyTitle: 'Nothing to review', emptyBody: 'Files you delete on your Mac show up here while they are still on the NAS.',
+    onchange: ({ selected }) => { deletedPicked.clear(); for (const k of selected) deletedPicked.add(k); },
+    bulk: (el, keys, clear) => {
+      const keep = Object.assign(document.createElement('button'), { textContent: 'Keep on NAS', id: 'keep' });
+      const rm = Object.assign(document.createElement('button'), { textContent: 'Remove from NAS…', id: 'rm', className: 'bad' });
+      el.append(keep, rm);
+      const picked = () => keys.map(k => { const [job, ...p] = k.split('\t'); return { job: +job, path: p.join('\t') }; });
+      keep.onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); clear(); render(); };
+      rm.onclick = () => confirmRemove(picked(), clear);
+    },
+  });
+}
+const byJob = ps => ps.reduce((m, p) => ((m[p.job] ||= []).push(p.path), m), {});
+function confirmRemove(ps, clear) {
+  if (!ps.length) return;
+  const d = $('#dlg');
+  d.innerHTML = `<h1>Remove ${ps.length} file${ps.length > 1 ? 's' : ''} from the NAS?</h1><p>They will be permanently deleted from the NAS. This cannot be undone and there are no earlier versions.</p>
+    <div class="card mono">${ps.slice(0, 5).map(p => esc(p.path)).join('<br>')}${ps.length > 5 ? `<br>…and ${ps.length - 5} more` : ''}</div>
+    <div class="row" style="justify-content:flex-end"><button id="c">Cancel</button><button class="bad" id="go">Remove ${ps.length}</button></div>`;
+  d.showModal(); $('#c', d).onclick = () => d.close();
+  $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); clear(); d.close(); render(); };
 }
 
 // ---- Browse and restore (spec FR-31). Reads the NAS; asks before replacing anything on this computer.
