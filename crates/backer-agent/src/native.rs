@@ -10,6 +10,8 @@ extern "C" {
     fn backer_login_item_set(on: c_int) -> c_int;
     fn backer_launched_as_login_item() -> c_int;
     fn backer_notify(title: *const c_char, body: *const c_char);
+    fn backer_open_url(url: *const c_char) -> c_int;
+    fn backer_open_path(path: *const c_char) -> c_int;
 }
 
 /// Security-scoped bookmarks through the system.
@@ -64,4 +66,16 @@ pub fn notify(title: &str, body: &str) {
     if let (Ok(t), Ok(b)) = (CString::new(title), CString::new(body)) {
         unsafe { backer_notify(t.as_ptr(), b.as_ptr()) };
     }
+}
+
+/// Opens an https: or mailto: URL with the user's default app (the sandbox does not allow starting `open`).
+pub fn open_url(url: &str) -> bool {
+    let Ok(u) = CString::new(url) else { return false };
+    unsafe { backer_open_url(u.as_ptr()) == 1 }
+}
+
+/// Shows a folder in Finder.
+pub fn open_path(path: &str) -> bool {
+    let Ok(p) = CString::new(path) else { return false };
+    unsafe { backer_open_path(p.as_ptr()) == 1 }
 }

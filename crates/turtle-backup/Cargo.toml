@@ -1,0 +1,19 @@
+[package]
+name = "turtle-backup"
+description = "Scheduled database backups shared by High Turtle desktop apps: schedule, catch-up, retention"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# This crate is copied unchanged into Golden, CeeVee and Backer (crates/turtle-backup). It has
+# no database dependency: each app passes in a function that writes a snapshot of its own
+# database, so encryption stays the app's business. Change it in one repo, copy it to the others.
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde", "clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

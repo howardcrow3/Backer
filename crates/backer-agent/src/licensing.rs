@@ -65,22 +65,29 @@ impl HttpServer {
             Ok(r) => Ok(r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null)),
             Err(ureq::Error::Status(code, r)) => {
                 let v: serde_json::Value = r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
-                let msg = v.get("message").and_then(|m| m.as_str()).map(str::to_string);
-                match code {
-                    404 => Err(ServerError::Refused(msg.unwrap_or_else(|| LicenseError::BadSignature.to_string()))),
-                    403 | 409 => Err(ServerError::Refused(msg.unwrap_or_else(|| "This key can't be activated on this computer.".into()))),
-                    _ => Err(ServerError::Unreachable(format!("license server answered {code}"))),
-                }
+                Err(status_answer(code, &v))
             }
             Err(e) => Err(ServerError::Unreachable(e.to_string())),
         }
     }
 }
 
+/// What an error status from the license service means. Only the service's own answers (a JSON body naming the
+/// reason) count as a definite no. A 403 or 404 from anything in between (CloudFront, a firewall, a captive portal,
+/// a route that is briefly missing) is treated like no answer, so it can never stop a paying customer's backups.
+fn status_answer(code: u16, body: &serde_json::Value) -> ServerError {
+    let msg = body.get("message").and_then(|m| m.as_str()).map(str::to_string);
+    match (code, body.get("error").and_then(|e| e.as_str())) {
+        (404, Some("unknown_key")) => ServerError::Refused(msg.unwrap_or_else(|| LicenseError::BadSignature.to_string())),
+        (403, Some("revoked")) | (409, Some("seats_full")) => ServerError::Refused(msg.unwrap_or_else(|| "This key can't be activated on this computer.".into())),
+        _ => ServerError::Unreachable(format!("license server answered {code}")),
+    }
+}
+
 impl LicenseServer for HttpServer {
     fn activate(&self, key: &str, machine: &str) -> Result<String, ServerError> {
         let platform = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
-        let v = self.post("activate", serde_json::json!({"key": key, "machine": machine, "app_version": env!("CARGO_PKG_VERSION"), "platform": platform}))?;
+        let v = self.post("activate", serde_json::json!({"key": key, "machine": machine, "app_version": env!("BACKER_VERSION"), "platform": platform}))?;
         v.get("token").and_then(|t| t.as_str()).map(str::to_string).ok_or_else(|| ServerError::Unreachable("license server sent no token".into()))
     }
     fn deactivate(&self, key: &str, machine: &str) -> Result<(), ServerError> {
@@ -186,6 +193,13 @@ impl Licensing {
         let effective = now.max(s.last_seen);
         if effective - s.last_seen >= 3600 {
             s.last_seen = effective;
+            self.save(s);
+        }
+        // license.json is a plain file. A start date moved into the future would never run out, so it is pulled
+        // back to now and kept there, and the trial or grace period counts from the first time it was seen.
+        if s.first_run > effective || s.grace_start > effective {
+            s.first_run = s.first_run.min(effective);
+            s.grace_start = s.grace_start.min(effective);
             self.save(s);
         }
         if s.refused.is_none() {
@@ -351,11 +365,69 @@ impl Licensing {
         if let Some(p) = problem {
             v["problem"] = json!(p);
         }
+        if !STORE_EDITION {
+            v["seats"] = json!(SEATS);
+            // Settings, About: enough of the key to tell which one this is, never the whole key.
+            if let Some(key) = s.key.as_deref() {
+                v["key_hint"] = json!(key_hint(key));
+                if let Some(l) = self.valid_license(&s.key) {
+                    v["issued_day"] = json!(l.issued_day);
+                }
+                if let Some(a) = self.bound_token(&s) {
+                    v["confirmed_until"] = json!(a.expires_at);
+                }
+            }
+            if matches!(v["state"].as_str(), Some("trial" | "expired")) {
+                v["trial_ends"] = json!(s.first_run + TRIAL_DAYS * DAY);
+            }
+        }
         v
     }
 }
 
+/// Computers one key works on (the license service enforces it; this is for display).
+pub const SEATS: u32 = 2;
+
+/// "BACKER-ABCDE-…-VWXYZ": the first and last group of the key as the user entered it.
+fn key_hint(key: &str) -> String {
+    let upper = key.trim().to_ascii_uppercase();
+    let body = upper.strip_prefix("BACKER").unwrap_or(&upper);
+    let clean: Vec<char> = body.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if clean.len() < 15 {
+        return "BACKER-…".into();
+    }
+    let first: String = clean[..5].iter().collect();
+    let last: String = clean[(clean.len() - 1) / 5 * 5..].iter().collect();
+    format!("BACKER-{first}-…-{last}")
+}
+
 pub const TRIAL_ENDED: &str = "Your 14-day trial has ended. Enter a license key in Settings to keep backing up. Your backups, history, Verify and restore still work.";
+
+#[cfg(test)]
+mod hint_tests {
+    use super::{key_hint, status_answer, ServerError};
+
+    #[test]
+    fn only_the_services_own_answers_count_as_a_refusal() {
+        use serde_json::json;
+        let refused = |c, b| matches!(status_answer(c, &b), ServerError::Refused(_));
+        assert!(refused(404, json!({"error": "unknown_key"})));
+        assert!(refused(403, json!({"error": "revoked", "message": "deactivated"})));
+        assert!(refused(409, json!({"error": "seats_full", "message": "on 2 computers"})));
+        // CloudFront, a proxy or a missing route: no answer, never a refusal.
+        assert!(!refused(403, serde_json::Value::Null));
+        assert!(!refused(404, serde_json::Value::Null));
+        assert!(!refused(403, json!({"message": "Forbidden"})));
+        assert!(!refused(500, json!({"error": "internal"})));
+    }
+
+    #[test]
+    fn shows_only_the_first_and_last_group() {
+        assert_eq!(key_hint("BACKER-ABCDE-FGHIJ-KLMNO-PQ"), "BACKER-ABCDE-…-PQ");
+        assert_eq!(key_hint("backer abcde fghij klmno pqrst"), "BACKER-ABCDE-…-PQRST");
+        assert_eq!(key_hint("short"), "BACKER-…");
+    }
+}
 
 #[cfg(all(test, feature = "mas"))]
 mod store_tests {
@@ -408,6 +480,22 @@ mod tests {
         assert_eq!(l.status(t0 + 20 * DAY), Status::Expired);
         assert_eq!(l.status(t0 + 2 * DAY), Status::Expired, "going back in time must not revive the trial");
         assert_eq!(at(d.path(), t0 + DAY).status(t0 + DAY), Status::Expired);
+    }
+
+    #[test]
+    fn dates_moved_into_the_future_in_license_json_do_not_extend_the_trial_or_the_grace_period() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("license.json");
+        let t0 = 1_800_000_000;
+        at(d.path(), t0);
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        v["first_run"] = serde_json::json!(4_000_000_000_000i64);
+        v["last_seen"] = serde_json::json!(t0);
+        std::fs::write(&path, v.to_string()).unwrap();
+        assert_eq!(at(d.path(), t0 + 20 * DAY).status(t0 + 20 * DAY), Status::Trial { days_left: 14 });
+        // Counted from the first time it was seen, it still runs out.
+        let l = at(d.path(), t0 + 20 * DAY);
+        assert_eq!(l.status(t0 + 34 * DAY), Status::Expired);
     }
 
     #[test]
@@ -536,6 +624,26 @@ mod tests {
         w.fake.down.store(false, Ordering::SeqCst);
         w.fake.now.store(day(105), Ordering::SeqCst);
         assert!(matches!(l.retry(day(105)), Ok(Status::Licensed { .. })));
+    }
+
+    #[test]
+    fn status_shows_the_details_for_about_but_never_the_whole_key() {
+        let w = world();
+        let d = tempfile::tempdir().unwrap();
+        let l = computer(&w, d.path(), "machine-aaaaaaaa", T0);
+        let trial = l.json(T0);
+        assert_eq!(trial["trial_ends"], T0 + TRIAL_DAYS * DAY);
+        assert_eq!(trial["seats"], SEATS);
+        assert!(trial.get("key_hint").is_none());
+        l.set_key(&w.key, T0).unwrap();
+        let j = l.json(T0);
+        assert_eq!(j["state"], "licensed");
+        let hint = j["key_hint"].as_str().unwrap();
+        assert!(hint.starts_with("BACKER-") && hint.contains('…'), "{hint}");
+        assert!(!j.to_string().contains(&w.key), "the whole key must not leave the agent");
+        assert!(j["confirmed_until"].as_i64().unwrap() > T0);
+        assert!(j["issued_day"].as_u64().is_some());
+        assert!(j.get("trial_ends").is_none());
     }
 
     #[test]

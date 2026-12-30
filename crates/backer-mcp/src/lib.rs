@@ -24,10 +24,14 @@ pub trait Control: Send + Sync {
     /// Asks the user, in the app, to set up a new job. The assistant supplies at most a suggested name;
     /// the user chooses the source folders, the NAS destination and the schedule. Nothing is created until the user confirms.
     fn create_job(&self, suggested_name: Option<&str>) -> Result<Value, String>;
+    /// "Am I backed up?": the weekly health report as it stands now (protected jobs, files, last check, skips,
+    /// and what needs attention). Read-only.
+    fn backup_health(&self) -> Result<Value, String>;
 }
 
-pub const TOOL_NAMES: [&str; 12] = [
+pub const TOOL_NAMES: [&str; 13] = [
     "list_jobs", "get_job", "list_runs", "get_run_summary", "get_run_log", "test_connection", "run_job", "set_schedule", "pause_job", "resume_job", "delete_job", "create_job",
+    "backup_health",
 ];
 
 /// Reads kind, search, offset and limit from tool or UI arguments. The limit is capped at 1000 rows.
@@ -55,9 +59,9 @@ pub fn tool_list() -> Value {
             json!({"run_id": {"type":"integer"}, "kind": {"type":"string"}, "search": {"type":"string"}, "offset": {"type":"integer"}, "limit": {"type":"integer"}}), &["run_id"]),
         tool("test_connection", "Check the NAS destination of a job is reachable.", id.clone(), &["job_id"]),
         tool("run_job", "Start a job now.", id.clone(), &["job_id"]),
-        tool("set_schedule", "Change a job's schedule. kind: manual | every_minutes (minutes 5-1440) | every_hours | daily | weekly | monthly (day 1-31; shorter months use their last day).", json!({
-            "job_id": {"type":"integer"}, "kind": {"type":"string", "enum": ["manual","every_hours","daily","weekly"]},
-            "minutes": {"type":"integer"}, "hours": {"type":"integer"}, "day": {"type":"integer", "minimum":1, "maximum":31}, "hour": {"type":"integer"}, "minute": {"type":"integer"},
+        tool("set_schedule", "Change a job's schedule. kind: manual | every_minutes (minutes 5-1440) | every_hours | daily | weekly | monthly (day 1-31; shorter months use their last day) | on_change (back up after files change and stay quiet for quiet_seconds 30-3600).", json!({
+            "job_id": {"type":"integer"}, "kind": {"type":"string", "enum": ["manual","every_minutes","every_hours","daily","weekly","monthly","on_change"]},
+            "minutes": {"type":"integer"}, "quiet_seconds": {"type":"integer", "minimum":30, "maximum":3600}, "hours": {"type":"integer"}, "day": {"type":"integer", "minimum":1, "maximum":31}, "hour": {"type":"integer"}, "minute": {"type":"integer"},
             "days": {"type":"array", "items": {"type":"integer", "minimum":1, "maximum":7}}}), &["job_id","kind"]),
         tool("pause_job", "Pause scheduled runs of a job.", id.clone(), &["job_id"]),
         tool("resume_job", "Resume scheduled runs of a job.", id, &["job_id"]),
@@ -65,6 +69,7 @@ pub fn tool_list() -> Value {
             json!({"job_id": {"type":"integer"}, "job_name": {"type":"string"}}), &["job_id","job_name"]),
         tool("create_job", "Ask the user to set up a new backup job. This does not create anything by itself: Backer shows the user a prompt and the USER chooses which folders to back up, which NAS folder to use and the schedule times. Do not ask for or pass folders, paths or times; you can only suggest a name. Returns immediately with status waiting_for_user; use list_jobs later to see whether the job was created.",
             json!({"suggested_name": {"type":"string"}}), &[]),
+        tool("backup_health", "Answer \"am I backed up?\": whether every job is protected, how many files are backed up, when the NAS copies were last checked, whether anything was skipped, and one sentence per job that needs attention. Start here for a general question about the backups.", json!({}), &[]),
     ])
 }
 
@@ -78,6 +83,13 @@ fn parse_schedule(a: &Value) -> Result<Schedule, String> {
                 return Err(format!("minutes must be {}-{}", Schedule::MIN_EVERY_MINUTES, Schedule::MAX_EVERY_MINUTES));
             }
             Ok(Schedule::EveryMinutes { minutes: m as u32 })
+        }
+        Some("on_change") => {
+            let q = n("quiet_seconds").ok_or("quiet_seconds required")?;
+            if !(Schedule::MIN_QUIET_SECS as u64..=Schedule::MAX_QUIET_SECS as u64).contains(&q) {
+                return Err(format!("quiet_seconds must be {}-{}", Schedule::MIN_QUIET_SECS, Schedule::MAX_QUIET_SECS));
+            }
+            Ok(Schedule::OnChange { quiet_secs: q as u32 })
         }
         Some("every_hours") => {
             let h = n("hours").ok_or("hours required")?;
@@ -120,6 +132,7 @@ fn call_tool(c: &dyn Control, name: &str, a: &Value) -> Result<Value, String> {
         "resume_job" => c.resume_job(job()?),
         "delete_job" => c.delete_job(job()?, a.get("job_name").and_then(Value::as_str).ok_or("job_name required")?),
         "create_job" => c.create_job(a.get("suggested_name").and_then(Value::as_str)),
+        "backup_health" => c.backup_health(),
         _ => Err(format!("unknown tool: {name}")),
     }
 }
@@ -171,10 +184,11 @@ mod tests {
         fn resume_job(&self, _: JobId) -> Result<Value, String> { Ok(json!({})) }
         fn delete_job(&self, id: JobId, n: &str) -> Result<Value, String> { self.0.lock().unwrap().push(format!("delete {id} {n}")); Ok(json!({"deleted": true})) }
         fn create_job(&self, n: Option<&str>) -> Result<Value, String> { self.0.lock().unwrap().push(format!("create {n:?}")); Ok(json!({"status": "waiting_for_user"})) }
+        fn backup_health(&self) -> Result<Value, String> { Ok(json!({"headline": "All 1 jobs protected."})) }
     }
 
     #[test]
-    fn exactly_the_twelve_tools_create_job_takes_no_paths_or_times() {
+    fn exactly_the_thirteen_tools_create_job_takes_no_paths_or_times() {
         let names: Vec<String> = tool_list().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert_eq!(names, TOOL_NAMES);
         // No file removal, no review-list actions, no destination editing. The one delete forgets a job, never NAS files.
@@ -206,6 +220,8 @@ mod tests {
         let r = handle(&f, &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_job","arguments":{}}})).unwrap();
         assert_eq!(r["result"]["isError"], true);
         assert!(handle(&f, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
+        let r = handle(&f, &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"backup_health","arguments":{}}})).unwrap();
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("protected"), "{r}");
     }
 
     #[test]
@@ -222,7 +238,11 @@ mod tests {
         assert!(call(json!({"job_id":1,"kind":"monthly","day":31,"hour":4}))["result"].get("isError").is_none());
         assert_eq!(call(json!({"job_id":1,"kind":"monthly","day":0,"hour":4}))["result"]["isError"], true);
         assert_eq!(call(json!({"job_id":1,"kind":"monthly","hour":4}))["result"]["isError"], true);
+        assert!(call(json!({"job_id":1,"kind":"on_change","quiet_seconds":120}))["result"].get("isError").is_none());
+        assert_eq!(call(json!({"job_id":1,"kind":"on_change","quiet_seconds":5}))["result"]["isError"], true);
+        assert_eq!(call(json!({"job_id":1,"kind":"on_change"}))["result"]["isError"], true);
         let log = f.0.lock().unwrap();
+        assert!(log.iter().any(|l| l.contains("OnChange { quiet_secs: 120 }")));
         assert!(log.iter().any(|l| l.contains("EveryMinutes { minutes: 15 }")));
         assert!(log.iter().any(|l| l.contains("Monthly { day: 31, hour: 4, minute: 0 }")));
     }

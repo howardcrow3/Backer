@@ -39,7 +39,7 @@ fn main() -> Result<()> {
         }
         "run" => {
             let log = std::sync::Arc::new(SvcLog::new(&dir));
-            log.line(&format!("service starting, version {}, data folder {}", env!("CARGO_PKG_VERSION"), dir.display()));
+            log.line(&format!("service starting, version {} (build {}), data folder {}", env!("BACKER_VERSION"), env!("BACKER_BUILD"), dir.display()));
             let agent = Agent::new(dir.join("state.sqlite"), TimeZone::system()).map_err(|e| {
                 log.line(&format!("could not open state: {e:#}"));
                 e

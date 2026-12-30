@@ -1,6 +1,6 @@
-//! Status dot on the tray icon: blue when the last backups succeeded, amber for warnings, vermilion when one failed.
-//! Colours are the design language's `success`, `accent` and `danger` (blue, not green, so success and failure stay
-//! apart for colour-blind users).
+//! Status dot on the tray icon: bright green when the last backups succeeded, amber for warnings, vermilion when one failed.
+//! The green is the same as the app's healthy status dots. It is much lighter than the vermilion, so success and
+//! failure still stay apart for colour-blind users.
 //! Pure functions (no Tauri types) so they can be tested on their own.
 use serde_json::Value;
 
@@ -25,7 +25,7 @@ impl Health {
     fn rgb(self) -> Option<[u8; 3]> {
         match self {
             Health::None => None,
-            Health::Good => Some([0x14, 0x68, 0x9a]),
+            Health::Good => Some([0x34, 0xc7, 0x59]),
             Health::Warnings => Some([0xf4, 0xa6, 0x2a]),
             Health::Failed => Some([0xb3, 0x35, 0x0b]),
         }
@@ -85,6 +85,14 @@ pub fn with_dot(rgba: &[u8], w: u32, h: u32, health: Health) -> Vec<u8> {
     out
 }
 
+/// The tray menu's first line, from the agent's `health_report` (issue 64): "Backer: Protected, checked 2 days ago".
+pub fn menu_line(report: &Value) -> String {
+    match report["now"]["menu_line"].as_str().filter(|l| !l.is_empty()) {
+        Some(l) => format!("Backer: {l}"),
+        None => "Backer".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +100,13 @@ mod tests {
 
     fn job(status: &str) -> Value {
         json!({"last_run": {"status": status}})
+    }
+
+    #[test]
+    fn menu_line_comes_from_the_health_report() {
+        assert_eq!(menu_line(&json!({"now": {"menu_line": "Protected, checked 2 days ago"}})), "Backer: Protected, checked 2 days ago");
+        assert_eq!(menu_line(&json!({"now": {"menu_line": "1 job needs attention"}})), "Backer: 1 job needs attention");
+        assert_eq!(menu_line(&json!({})), "Backer", "an older agent without the report");
     }
 
     #[test]
@@ -114,7 +129,7 @@ mod tests {
         assert_eq!(px(&g, 2, 2), [0, 0, 0, 0], "top-left untouched");
         let centre = px(&g, 32 - 9, 32 - 9);
         assert_eq!(centre[3], 255);
-        assert!(centre[2] > centre[0] && centre[2] > centre[1], "blue: {centre:?}");
+        assert!(centre[1] > centre[0] && centre[1] > centre[2], "green: {centre:?}");
         let r = with_dot(&base, w, h, Health::Failed);
         let c = px(&r, 32 - 9, 32 - 9);
         assert!(c[0] > c[1] && c[0] > c[2], "red: {c:?}");

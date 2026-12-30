@@ -51,11 +51,28 @@ pub enum Schedule {
     Weekly { days: Vec<u8>, hour: u8, minute: u8 },
     /// Local wall-clock time on one day of each month (1..=31). In shorter months it runs on the last day.
     Monthly { day: u8, hour: u8, minute: u8 },
+    /// Whenever files in the source folders change: the agent watches them and backs up once they have been
+    /// quiet for `quiet_secs` (30 to 3600). A full backup also runs when watching cannot be trusted (see backer-agent's `watch`).
+    OnChange { quiet_secs: u32 },
 }
 
 impl Schedule {
     pub const MIN_EVERY_MINUTES: u32 = 5;
     pub const MAX_EVERY_MINUTES: u32 = 1440;
+    pub const MIN_QUIET_SECS: u32 = 30;
+    pub const MAX_QUIET_SECS: u32 = 3600;
+
+    /// How often a job's NAS copies are checked until the user picks something else: every Sunday at 3 AM local time.
+    /// Same slot as the app's "Every week" choice, so it shows as that option and not as "Custom".
+    pub fn default_verify() -> Schedule {
+        Schedule::Weekly { days: vec![7], hour: 3, minute: 0 }
+    }
+
+    /// How often a sample of files is restored to prove the way back works (issue 63), until the user picks something
+    /// else: the 1st of each month at 4 AM local time, an hour after a check that falls on the same day.
+    pub fn default_restore_test() -> Schedule {
+        Schedule::Monthly { day: 1, hour: 4, minute: 0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,9 +93,32 @@ pub struct Job {
     pub exclude_names: Vec<String>,
     /// Files larger than this are skipped with a warning. None = no limit.
     pub max_file_bytes: Option<u64>,
+    /// Alert when this job has gone this many days without a successful backup. None = no alert.
+    #[serde(default)]
+    pub alert_after_days: Option<u32>,
 }
 
 impl Job {
+    /// Refuses a job that would share NAS folders with another job on the same destination. Two jobs writing
+    /// into one folder overwrite each other's copies, and removing a file one of them flagged as deleted would
+    /// remove the other job's copy of the same name.
+    pub fn check_no_shared_folders<'a>(&self, others: impl IntoIterator<Item = &'a Job>) -> Result<()> {
+        for other in others {
+            if other.id == self.id || other.dest_root.trim_end_matches(['/', '\\']) != self.dest_root.trim_end_matches(['/', '\\']) {
+                continue;
+            }
+            for a in &self.folders {
+                if let Some(b) = other.folders.iter().find(|b| dests_overlap(&a.dest, &b.dest)) {
+                    return Err(Error::Invalid(format!(
+                        "the NAS folder {} is already used by the job \"{}\" ({}). Choose a different subfolder on the NAS for this job.",
+                        a.dest, other.name, b.dest
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
             return Err(Error::Invalid("name is empty".into()));
@@ -113,6 +153,9 @@ impl Job {
             }
             Schedule::Monthly { day, .. } if !(1..=31).contains(day) => {
                 return Err(Error::Invalid("day must be 1-31".into()));
+            }
+            Schedule::OnChange { quiet_secs } if !(Schedule::MIN_QUIET_SECS..=Schedule::MAX_QUIET_SECS).contains(quiet_secs) => {
+                return Err(Error::Invalid(format!("wait must be {}-{} seconds", Schedule::MIN_QUIET_SECS, Schedule::MAX_QUIET_SECS)));
             }
             _ => {}
         }
@@ -283,15 +326,141 @@ pub struct DeletedFile {
     pub detected: i64,
 }
 
+/// What a check of the NAS copies' contents found. Lists are capped; the `*_total` fields are exact.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChecksumReport {
+    /// Files Backer has a saved checksum for.
+    pub total: u64,
+    /// Files looked at (stopping early leaves this below `total`).
+    pub checked: u64,
+    /// NAS copies whose contents match the checksum saved when they were backed up.
+    pub ok: u64,
+    /// Bytes read back from the NAS.
+    pub bytes: u64,
+    /// NAS copies whose size or contents no longer match what was backed up.
+    pub damaged: Vec<String>,
+    pub damaged_total: u64,
+    /// Files Backer backed up that are no longer on the NAS.
+    pub missing: Vec<String>,
+    pub missing_total: u64,
+    /// Files that could not be read from the NAS this time, so they were not checked.
+    pub unreadable: Vec<String>,
+    pub unreadable_total: u64,
+    pub cancelled: bool,
+    pub duration_ms: u64,
+}
+
+impl ChecksumReport {
+    /// Files that are not safely on the NAS.
+    pub fn problems(&self) -> u64 {
+        self.damaged_total + self.missing_total + self.unreadable_total
+    }
+}
+
+/// How a check of the NAS copies ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyStatus {
+    Running,
+    /// Every file matched.
+    Ok,
+    /// Finished, but some files are damaged, missing or could not be read.
+    Problems,
+    /// Could not finish (NAS unreachable, wrong password).
+    Failed,
+    Cancelled,
+}
+
+impl VerifyStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VerifyStatus::Running => "running",
+            VerifyStatus::Ok => "ok",
+            VerifyStatus::Problems => "problems",
+            VerifyStatus::Failed => "failed",
+            VerifyStatus::Cancelled => "cancelled",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "running" => VerifyStatus::Running,
+            "ok" => VerifyStatus::Ok,
+            "problems" => VerifyStatus::Problems,
+            "failed" => VerifyStatus::Failed,
+            "cancelled" => VerifyStatus::Cancelled,
+            _ => return None,
+        })
+    }
+}
+
+/// One saved check of a job's NAS copies.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerificationSummary {
+    pub id: i64,
+    pub job_id: JobId,
+    pub started: i64,
+    pub finished: Option<i64>,
+    pub status: VerifyStatus,
+    /// "manual" or "schedule".
+    pub trigger: String,
+    pub report: ChecksumReport,
+    /// Why it could not finish.
+    pub message: Option<String>,
+}
+
+/// What a restore test found (issue 63): a random sample of backed-up files was restored from the NAS to a
+/// temporary folder and each one compared with the checksum saved when it was backed up. `failed` is capped.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreTestReport {
+    /// Files picked for the test.
+    pub sampled: u64,
+    /// Files restored so far (stopping early leaves this below `sampled`).
+    pub restored: u64,
+    /// Restored and matching their checksum.
+    pub passed: u64,
+    /// Bytes read back from the NAS.
+    pub bytes: u64,
+    /// Files that could not be restored, or came back different: the NAS path and why.
+    pub failed: Vec<(String, String)>,
+    pub failed_total: u64,
+    /// Backed up again while the test ran, so the copy it read was replaced; left out of the result.
+    #[serde(default)]
+    pub replaced_meanwhile: u64,
+    pub cancelled: bool,
+    pub duration_ms: u64,
+}
+
+/// One restore test, as listed for a job. Ends like a check: ok, problems, failed or cancelled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreTestSummary {
+    pub id: i64,
+    pub job_id: JobId,
+    pub started: i64,
+    pub finished: Option<i64>,
+    pub status: VerifyStatus,
+    /// "manual" or "schedule".
+    pub trigger: String,
+    pub report: RestoreTestReport,
+    /// Why it could not finish.
+    pub message: Option<String>,
+}
+
 /// Name of the marker file that proves the destination is the real NAS and not an empty mount point.
 pub const DEST_MARKER: &str = ".backer-destination";
+
+/// True when two NAS folders are the same folder or one is inside the other. NAS shares are usually
+/// case-insensitive, so letter case is ignored.
+pub fn dests_overlap(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_matches('/').to_lowercase(), b.trim_matches('/').to_lowercase());
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn job(source: &str, dest: &str) -> Job {
         Job { id: 1, name: "j".into(), folders: vec![FolderPair { source: source.into(), dest: dest.into() }], dest_root: "x".into(),
-            schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None }
+            schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None }
     }
     #[test]
     fn dest_must_be_forward_slash_relative() {
@@ -313,6 +482,10 @@ mod tests {
         assert!(with(Schedule::Monthly { day: 0, hour: 2, minute: 0 }).is_err());
         assert!(with(Schedule::Monthly { day: 32, hour: 2, minute: 0 }).is_err());
         assert!(with(Schedule::Monthly { day: 1, hour: 24, minute: 0 }).is_err());
+        assert!(with(Schedule::OnChange { quiet_secs: 60 }).is_ok());
+        assert!(with(Schedule::OnChange { quiet_secs: 29 }).is_err());
+        assert!(with(Schedule::OnChange { quiet_secs: 3601 }).is_err());
+        assert_eq!(serde_json::to_string(&Schedule::OnChange { quiet_secs: 60 }).unwrap(), r#"{"kind":"on_change","quiet_secs":60}"#);
         // Serde shape the UI and MCP rely on.
         assert_eq!(serde_json::to_string(&Schedule::EveryMinutes { minutes: 15 }).unwrap(), r#"{"kind":"every_minutes","minutes":15}"#);
         assert_eq!(serde_json::to_string(&Schedule::Monthly { day: 1, hour: 2, minute: 30 }).unwrap(), r#"{"kind":"monthly","day":1,"hour":2,"minute":30}"#);

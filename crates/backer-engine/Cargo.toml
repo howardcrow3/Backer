@@ -11,6 +11,7 @@ backer-connector.workspace = true
 blake3.workspace = true
 serde.workspace = true
 walkdir.workspace = true
+rusqlite.workspace = true
 unicode-normalization.workspace = true
 thiserror.workspace = true
 

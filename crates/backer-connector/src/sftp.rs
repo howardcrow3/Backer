@@ -286,12 +286,21 @@ impl RemoteFs for SftpFs {
                 Ok(()) => Ok(()),
                 Err(e) if is_transport(&e) => Err(e),
                 Err(e) => {
-                    // SFTP v3 servers (OpenSSH) refuse to rename over an existing file. The new copy is already
-                    // verified under its temp name, so replace the old copy of this same file and rename again.
+                    // SFTP v3 servers (OpenSSH) refuse to rename over an existing file. Move the old copy aside
+                    // first and only remove it once the new one is in place, so there is never a moment when the
+                    // NAS has neither. If the swap fails, the old copy goes back. The aside name is not a `.part`
+                    // name, so a cleanup of leftover temp files can never remove it.
                     match s.stat(Path::new(to)) {
                         Ok(st) if !st.is_dir() => {
-                            s.unlink(Path::new(to))?;
-                            s.rename(Path::new(from), Path::new(to), None)
+                            let aside = format!("{to}.backer-replaced");
+                            let _ = s.unlink(Path::new(&aside)); // left over from an earlier swap that was cut off
+                            s.rename(Path::new(to), Path::new(&aside), None)?;
+                            if let Err(e) = s.rename(Path::new(from), Path::new(to), None) {
+                                let _ = s.rename(Path::new(&aside), Path::new(to), None);
+                                return Err(e);
+                            }
+                            let _ = s.unlink(Path::new(&aside));
+                            Ok(())
                         }
                         _ => Err(e),
                     }

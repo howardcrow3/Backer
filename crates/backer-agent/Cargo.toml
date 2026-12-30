@@ -10,6 +10,7 @@ mas = []
 
 [build-dependencies]
 cc = "1"
+serde_json.workspace = true
 
 [dependencies]
 backer-core.workspace = true
@@ -21,11 +22,15 @@ backer-mcp.workspace = true
 backer-removal.workspace = true
 backer-restore.workspace = true
 backer-license.workspace = true
+# File-system events (FSEvents on macOS, ReadDirectoryChangesW on Windows) for "back up when files change".
+notify = "8"
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 jiff.workspace = true
+turtle-backup.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 getrandom.workspace = true
 # Plain blocking HTTPS for license activation (rustls, bundled root certificates).
 ureq = { version = "2", default-features = false, features = ["tls"] }

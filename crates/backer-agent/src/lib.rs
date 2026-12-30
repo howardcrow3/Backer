@@ -2,6 +2,9 @@
 pub mod approvals;
 pub mod bookmarks;
 pub mod bridge;
+pub mod db_backup;
+pub mod health;
+pub mod integrity;
 pub mod ipc;
 pub mod licensing;
 pub mod machine;
@@ -10,28 +13,33 @@ pub mod native;
 pub mod nas;
 pub mod notify;
 pub mod restore;
+pub mod restore_test;
 pub mod retry;
 pub mod secrets;
 pub mod server;
 pub mod service;
+pub mod stall;
 pub mod svclog;
 pub mod platform;
+pub mod watch;
 
 use jiff::{tz::TimeZone, Timestamp};
 use backer_connector::{hostkeys::HostKeys, Access, Destination, Nas};
 use backer_core::*;
-use backer_engine::{run_job_as, verify_job, NoProgress};
+use backer_engine::{run_job_as, verify_job};
 use backer_mcp::Control;
 use backer_store::Store;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const MAX_CONCURRENT: usize = 2;
 /// Runs whose per-file log is kept for each job. Older runs keep their summary but lose the file rows.
 pub const KEEP_LOG_RUNS: u32 = 30;
+/// A watched job whose run failed waits this long before the next try.
+pub const WATCH_RETRY_SECS: i64 = 15 * 60;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Start {
@@ -40,9 +48,17 @@ pub enum Start {
     AlreadyRunning,
 }
 
+/// A backup in progress: how to stop it, and how far it has got (for the stall watchdog).
+struct ActiveRun {
+    cancel: Arc<AtomicBool>,
+    watch: Arc<stall::Watch>,
+    name: String,
+    on_change: bool,
+}
+
 #[derive(Default)]
 struct Running {
-    active: HashMap<JobId, Arc<AtomicBool>>,
+    active: HashMap<JobId, ActiveRun>,
     queue: VecDeque<(JobId, Trigger)>,
 }
 
@@ -59,6 +75,8 @@ pub struct Agent {
     new_job_request: Mutex<Option<String>>,
     pub licensing: licensing::Licensing,
     restores: restore::Restores,
+    integrity: integrity::Integrity,
+    restore_tests: restore_test::RestoreTests,
     /// FR-18: how long to wait for an unreachable NAS before a run is marked failed.
     retry: retry::RetryPolicy,
     notifier: Arc<dyn notify::Notifier>,
@@ -66,7 +84,14 @@ pub struct Agent {
     pub secrets: Box<dyn secrets::SecretStore>,
     /// SFTP host keys pinned on first connect.
     pub host_keys: HostKeys,
+    /// Jobs whose folders changed since their last run ("back up when files change").
+    changes: watch::Tracker,
+    watchers: Mutex<HashMap<JobId, watch::Watch>>,
+    /// Test hook: hands out the connector for a destination instead of the real one.
+    test_connector: Mutex<Option<TestConnector>>,
 }
+
+type TestConnector = Box<dyn Fn(&str) -> Option<Box<dyn Nas>> + Send + Sync>;
 
 pub fn now_ts() -> Timestamp {
     Timestamp::now()
@@ -77,11 +102,14 @@ impl Agent {
         Self::new_with_notifier(db_path, tz, Arc::new(notify::SystemNotifier))
     }
     pub fn new_with_notifier(db_path: PathBuf, tz: TimeZone, notifier: Arc<dyn notify::Notifier>) -> Result<Arc<Self>> {
+        RUNNING_EXE.get_or_init(running_exe);
         let license_path = db_path.with_file_name("license.json");
         let approvals = approvals::Approvals::load(db_path.with_file_name("mcp-clients.json"));
         let host_keys = HostKeys::new(db_path.with_file_name("host-keys.json"));
-        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: false, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: secrets::os_store(), host_keys, retry: retry::RetryPolicy::default(), notifier, restores: Default::default() });
+        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: false, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: secrets::os_store(), host_keys, retry: retry::RetryPolicy::default(), notifier, restores: Default::default(), integrity: Default::default(), restore_tests: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
         a.store()?.recover_interrupted(now_ts().as_second())?;
+        a.store()?.recover_interrupted_verifications(now_ts().as_second())?;
+        a.store()?.recover_interrupted_restore_tests(now_ts().as_second())?;
         Ok(a)
     }
     /// Test agent: runs synchronously, retries without waiting, shows no notifications.
@@ -91,10 +119,18 @@ impl Agent {
     }
     #[doc(hidden)]
     pub fn new_sync_with(db_path: PathBuf, tz: TimeZone, retry: retry::RetryPolicy, notifier: Arc<dyn notify::Notifier>) -> Result<Arc<Self>> {
+        Self::new_test(db_path, tz, retry, notifier, true)
+    }
+    /// Test agent whose backups run on their own threads, as in the real agent.
+    #[doc(hidden)]
+    pub fn new_threaded_with(db_path: PathBuf, tz: TimeZone, retry: retry::RetryPolicy, notifier: Arc<dyn notify::Notifier>) -> Result<Arc<Self>> {
+        Self::new_test(db_path, tz, retry, notifier, false)
+    }
+    fn new_test(db_path: PathBuf, tz: TimeZone, retry: retry::RetryPolicy, notifier: Arc<dyn notify::Notifier>, sync_runs: bool) -> Result<Arc<Self>> {
         let license_path = db_path.with_file_name("license.json");
         let approvals = approvals::Approvals::load(db_path.with_file_name("mcp-clients.json"));
         let host_keys = HostKeys::new(db_path.with_file_name("host-keys.json"));
-        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs: true, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: Box::new(secrets::MemorySecrets::default()), host_keys, retry, notifier, restores: Default::default() });
+        let a = Arc::new(Self { db_path, tz, state: Mutex::new(Running::default()), approvals, sync_runs, quit: AtomicBool::new(false), new_job_request: Mutex::new(None), licensing: licensing::Licensing::load(license_path, now_ts().as_second()), secrets: Box::new(secrets::MemorySecrets::default()), host_keys, retry, notifier, restores: Default::default(), integrity: Default::default(), restore_tests: Default::default(), changes: Default::default(), watchers: Default::default(), test_connector: Default::default() });
         a.store()?;
         Ok(a)
     }
@@ -112,10 +148,19 @@ impl Agent {
 
     /// Open a destination (mounted path or NAS URL) with what the OS stores for it.
     pub fn open_dest(&self, dest_root: &str) -> Box<dyn Nas> {
+        if let Some(c) = self.test_connector.lock().unwrap().as_ref().and_then(|f| f(dest_root)) {
+            return c;
+        }
         match Destination::parse(dest_root) {
             Ok(d) => backer_connector::open(&d, self.access_for(&d)),
             Err(_) => backer_connector::open_url(dest_root, Access::default()),
         }
+    }
+
+    /// Test hook: use `f`'s connector for a destination whenever it returns one.
+    #[doc(hidden)]
+    pub fn set_test_connector(&self, f: impl Fn(&str) -> Option<Box<dyn Nas>> + Send + Sync + 'static) {
+        *self.test_connector.lock().unwrap() = Some(Box::new(f));
     }
 
     pub fn access_for(&self, d: &Destination) -> Access {
@@ -141,7 +186,7 @@ impl Agent {
             }
             return Err(Error::Invalid("Backer is restoring files for this job. Back up again when the restore has finished.".into()));
         }
-        let cancel = {
+        let (cancel, watch) = {
             let mut st = self.state.lock().unwrap();
             if st.active.contains_key(&id) || st.queue.iter().any(|(j, _)| *j == id) {
                 return Ok(Start::AlreadyRunning);
@@ -151,32 +196,47 @@ impl Agent {
                 return Ok(Start::Queued);
             }
             let c = Arc::new(AtomicBool::new(false));
-            st.active.insert(id, c.clone());
-            c
+            let w = Arc::new(stall::Watch::default());
+            st.active.insert(id, ActiveRun { cancel: c.clone(), watch: w.clone(), name: job.name.clone(), on_change: matches!(job.schedule, Schedule::OnChange { .. }) });
+            (c, w)
         };
-        self.spawn_run(job, cancel, trigger);
+        self.spawn_run(job, cancel, watch, trigger);
         Ok(Start::Started)
     }
 
-    fn spawn_run(self: &Arc<Self>, job: Job, cancel: Arc<AtomicBool>, trigger: Trigger) {
+    fn spawn_run(self: &Arc<Self>, job: Job, cancel: Arc<AtomicBool>, watch: Arc<stall::Watch>, trigger: Trigger) {
         let me = self.clone();
         let work = move || {
             let _awake = platform::AwakeGuard::new();
+            // Bytes moving inside a long copy count as progress too.
+            backer_connector::heartbeat::install(Some(watch.clock.clone()));
             if let Ok(store) = me.store() {
                 let conn = me.connector_for(&job);
                 // FR-18: wait out a NAS that is briefly away. The engine then records the run as usual,
                 // including a failed run if the NAS never came back.
                 let reach = retry::wait_until_reachable(&*conn, &me.retry, &cancel);
-                let run = run_job_as(&store, &*conn, &job, now_ts().as_second(), &cancel, &NoProgress, trigger);
+                let run = run_job_as(&store, &*conn, &job, now_ts().as_second(), &cancel, &*watch, trigger);
                 let _ = store.prune_logs(KEEP_LOG_RUNS);
-                if let Some((title, body)) = failure_notice(&job, &reach, run.as_ref().ok(), &me.retry) {
+                // The watchdog already ended this run, told the person and freed its slot.
+                let stalled = watch.stalled.load(Ordering::SeqCst);
+                // A watched job whose run failed (NAS away) must not lose its pending changes: try again later.
+                if !stalled && matches!(job.schedule, Schedule::OnChange { .. }) && run.as_ref().map(|r| r.status == RunStatus::Failed).unwrap_or(true) {
+                    me.changes.lock().unwrap().retry_later(job.id, now_ts().as_second(), WATCH_RETRY_SECS);
+                }
+                if let Some((title, body)) = failure_notice(&job, &reach, run.as_ref().ok(), &me.retry).filter(|_| !stalled) {
                     me.notifier.notify(&title, &body);
                 }
             }
+            backer_connector::heartbeat::install(None);
             let next = {
                 let mut st = me.state.lock().unwrap();
-                st.active.remove(&job.id);
-                st.queue.pop_front()
+                // Decided under the lock, so the watchdog and this thread never both free the slot.
+                if watch.stalled.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    st.active.remove(&job.id);
+                    st.queue.pop_front()
+                }
             };
             if let Some((n, t)) = next {
                 let _ = me.start_job_as(n, t);
@@ -192,8 +252,8 @@ impl Agent {
     /// Stop for good: cancel every running backup (files already copied stay valid) and tell the main loop to exit.
     pub fn request_quit(&self) {
         self.quit.store(true, Ordering::SeqCst);
-        for c in self.state.lock().unwrap().active.values() {
-            c.store(true, Ordering::SeqCst);
+        for a in self.state.lock().unwrap().active.values() {
+            a.cancel.store(true, Ordering::SeqCst);
         }
     }
 
@@ -205,12 +265,55 @@ impl Agent {
         let mut st = self.state.lock().unwrap();
         st.queue.retain(|(j, _)| *j != id);
         match st.active.get(&id) {
-            Some(c) => {
-                c.store(true, Ordering::Relaxed);
+            Some(a) => {
+                a.cancel.store(true, Ordering::Relaxed);
                 true
             }
             None => false,
         }
+    }
+
+    /// Issue 62: ends every backup that has made no progress for [`stall::STALL_SECS`]. The run is recorded as
+    /// failed ("Stalled: ..."), with a log row saying where it stopped, the person is notified, and its slot goes to
+    /// the next queued backup. The stuck thread is told to stop; if it ever comes back, it changes nothing.
+    /// Called from every scheduler tick. Returns the jobs it ended.
+    pub fn check_stalls(self: &Arc<Self>, now: i64) -> Vec<JobId> {
+        let mut ended = vec![];
+        let mut notes = vec![];
+        let mut next = vec![];
+        {
+            let Ok(store) = self.store() else { return ended };
+            let mut st = self.state.lock().unwrap();
+            let stuck: Vec<(JobId, i64)> = st.active.iter().filter_map(|(id, a)| a.watch.stalled_run(now).map(|r| (*id, r))).collect();
+            for (id, run) in stuck {
+                let a = &st.active[&id];
+                let idle = now - a.watch.clock.load(Ordering::Relaxed);
+                let place = a.watch.place();
+                let (message, detail) = stall::describe(&place, idle);
+                // False when the run finished in the meantime: then it was not stuck after all.
+                if !store.mark_stalled(run, now, &a.watch.stats(), &message, &place.1, &detail).unwrap_or(false) {
+                    continue;
+                }
+                a.watch.stalled.store(true, Ordering::SeqCst);
+                a.cancel.store(true, Ordering::SeqCst);
+                notes.push(stall::notice(&a.name, &place, idle));
+                if a.on_change {
+                    self.changes.lock().unwrap().retry_later(id, now, WATCH_RETRY_SECS);
+                }
+                st.active.remove(&id);
+                ended.push(id);
+                if let Some(n) = st.queue.pop_front() {
+                    next.push(n);
+                }
+            }
+        }
+        for (title, body) in notes {
+            self.notifier.notify(&title, &body);
+        }
+        for (n, t) in next {
+            let _ = self.start_job_as(n, t);
+        }
+        ended
     }
 
     pub fn is_running(&self, id: JobId) -> bool {
@@ -219,18 +322,135 @@ impl Agent {
 
     /// Called every 30 s and after wake. Starts every due job.
     pub fn tick(self: &Arc<Self>, now: Timestamp) -> Result<Vec<JobId>> {
+        // Before the licence gate: an expired licence is one way a schedule fails silently.
+        let _ = self.check_missed_backups(now.as_second());
+        // A stuck backup is ended whatever the licence state, so its slot and the person are not left waiting.
+        self.check_stalls(now.as_second());
+        // Backer's own state database, on its own schedule. Runs in every licence state.
+        let _ = self.db_backup_tick(now);
+        // Checking the NAS copies only reads, so it keeps going after the trial ends.
+        self.verify_tick(now)?;
+        // So is the restore test.
+        self.restore_test_tick(now)?;
+        // The weekly report, in every licence state: after the trial, jobs falling behind is exactly what it reports.
+        let _ = self.health_tick(now);
         if !self.licensing.may_back_up(now.as_second()) {
             return Ok(vec![]);
         }
         let store = self.store()?;
         let mut started = vec![];
-        for job in store.list_jobs()? {
+        let jobs = store.list_jobs()?;
+        self.sync_watchers(&jobs, now);
+        for job in jobs {
             let last = store.last_run_started(job.id)?.and_then(|s| Timestamp::from_second(s).ok());
-            if backer_sched::is_due(&job, last, now, &self.tz) && self.start_job_as(job.id, Trigger::Schedule)? != Start::AlreadyRunning {
-                started.push(job.id);
+            // "Back up when files change": the watcher marks the job, a quiet period passes, then it runs.
+            let by_change = match job.schedule {
+                Schedule::OnChange { quiet_secs } if !job.paused => {
+                    // A folder that could not be watched is rescanned every 15 minutes instead.
+                    if self.watchers.lock().unwrap().get(&job.id).map(|w| w.degraded).unwrap_or(false)
+                        && last.map(|l| now.duration_since(l).as_secs() >= WATCH_RETRY_SECS).unwrap_or(true)
+                    {
+                        // Only start the quiet window once; marking every tick would keep pushing it out.
+                        let mut ch = self.changes.lock().unwrap();
+                        if !ch.is_pending(job.id) {
+                            ch.mark(job.id, now.as_second());
+                        }
+                    }
+                    self.changes.lock().unwrap().take_due(job.id, now.as_second(), quiet_secs)
+                }
+                _ => false,
+            };
+            if by_change || backer_sched::is_due(&job, last, now, &self.tz) {
+                // This run's scan covers everything reported so far. Forget before starting: a run that fails at once
+                // records its own retry, which must not be wiped afterwards.
+                let was_pending = {
+                    let mut ch = self.changes.lock().unwrap();
+                    let p = by_change || ch.is_pending(job.id);
+                    ch.forget(job.id);
+                    p
+                };
+                match self.start_job_as(job.id, Trigger::Schedule) {
+                    Ok(Start::AlreadyRunning) => {
+                        if was_pending {
+                            self.changes.lock().unwrap().mark(job.id, now.as_second());
+                        }
+                    }
+                    Ok(_) => started.push(job.id),
+                    Err(e) => {
+                        if was_pending {
+                            self.changes.lock().unwrap().mark(job.id, now.as_second());
+                        }
+                        return Err(e);
+                    }
+                }
             }
         }
         Ok(started)
+    }
+
+    /// Keeps one set of file watchers per watched job: starts them for new or edited jobs, drops them for the rest.
+    fn sync_watchers(&self, jobs: &[Job], now: Timestamp) {
+        let mut ws = self.watchers.lock().unwrap();
+        let wanted = |j: &&Job| matches!(j.schedule, Schedule::OnChange { .. }) && !j.paused;
+        let keep: Vec<JobId> = jobs.iter().filter(wanted).map(|j| j.id).collect();
+        let gone: Vec<JobId> = ws.keys().filter(|id| !keep.contains(id)).copied().collect();
+        for id in gone {
+            ws.remove(&id);
+            self.changes.lock().unwrap().forget(id);
+        }
+        for job in jobs.iter().filter(wanted) {
+            if !ws.get(&job.id).map(|w| w.matches(job)).unwrap_or(false) {
+                ws.insert(job.id, watch::Watch::start(job, &self.changes, now));
+            }
+        }
+    }
+
+    /// Test hook: pretend a watched job's folder changed at `now`.
+    #[doc(hidden)]
+    pub fn note_change(&self, id: JobId, now: Timestamp) {
+        self.changes.lock().unwrap().mark(id, now.as_second());
+    }
+
+    /// Test hook: has a watched job's folder changed since its last run started?
+    #[doc(hidden)]
+    pub fn change_pending(&self, id: JobId) -> bool {
+        self.changes.lock().unwrap().is_pending(id)
+    }
+
+    /// Raises a notification for each job that has gone `alert_after_days` without a successful backup.
+    /// Repeats at most once a day until the job succeeds again. Best effort.
+    pub fn check_missed_backups(&self, now: i64) -> Result<()> {
+        let store = self.store()?;
+        for job in store.list_jobs()? {
+            let Some(days) = job.alert_after_days.filter(|d| *d > 0) else { continue };
+            if job.paused {
+                // A paused job is not missing backups. Remember when it was last paused, so that after it is
+                // resumed the clock counts from then rather than from a success weeks before the pause.
+                store.set_last_paused(job.id, now)?;
+            }
+            let reference = store.last_success(job.id)?.or(store.first_run_started(job.id)?);
+            let reference = match (reference, store.last_paused(job.id)?) {
+                (Some(r), Some(p)) => Some(r.max(p)),
+                (r, _) => r,
+            };
+            let overdue = !job.paused && missed_since(reference, now, days);
+            match overdue {
+                false => {
+                    if store.missed_alert_at(job.id)?.is_some() {
+                        store.set_missed_alert(job.id, None)?;
+                    }
+                }
+                true => {
+                    if store.missed_alert_at(job.id)?.is_some_and(|t| now - t < DAY_SECS) {
+                        continue;
+                    }
+                    let (title, body) = missed_notice(&job, store.last_success(job.id)?, now, days);
+                    self.notifier.notify(&title, &body);
+                    store.set_missed_alert(job.id, Some(now))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn job_json(&self, store: &Store, job: &Job) -> Result<Value> {
@@ -241,6 +461,8 @@ impl Agent {
         Ok(json!({
             "job": job, "running": self.is_running(job.id), "next_run": next, "last_run": last_run,
             "pending_deleted": store.list_deleted(Some(job.id))?.len(),
+            "integrity": self.integrity_json(store, job)?,
+            "restore_test": self.restore_test_json(store, job)?,
         }))
     }
 
@@ -279,6 +501,22 @@ impl Agent {
     pub(crate) fn require_job(&self, store: &Store, id: JobId) -> std::result::Result<Job, String> {
         store.get_job(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no job {id}"))
     }
+}
+
+const DAY_SECS: i64 = 86_400;
+
+/// True when the job is overdue: its last success (or first attempt) is `days` or more in the past.
+fn missed_since(reference: Option<i64>, now: i64, days: u32) -> bool {
+    reference.is_some_and(|r| now - r >= i64::from(days) * DAY_SECS)
+}
+
+fn missed_notice(job: &Job, last_success: Option<i64>, now: i64, days: u32) -> (String, String) {
+    let title = format!("\"{}\" has not backed up", job.name);
+    let body = match last_success {
+        Some(t) => format!("No successful backup in {} days (alert threshold: {days}). Open Backer to see what is wrong.", ((now - t) / DAY_SECS).max(i64::from(days))),
+        None => format!("This job has never completed a successful backup and was first tried over {days} days ago. Open Backer to see what is wrong."),
+    };
+    (title, body)
 }
 
 /// Spec 8.3: a failed run raises a notification by default. A run the user stopped does not.
@@ -368,17 +606,63 @@ impl Control for AgentControl {
         *slot = Some(suggested_name.unwrap_or("").trim().chars().take(80).collect());
         Ok(json!({"status": "waiting_for_user", "message": "Backer is asking the user to choose the folders, NAS destination and schedule. Nothing has been created yet; check list_jobs later."}))
     }
+    fn backup_health(&self) -> std::result::Result<Value, String> {
+        serde_json::to_value(self.0.health_report(now_ts().as_second()).map_err(es)?).map_err(|e| e.to_string())
+    }
 }
 
 fn set_paused(a: &Arc<Agent>, id: JobId, p: bool) -> std::result::Result<Value, String> {
     let s = a.store().map_err(es)?;
     let mut j = a.require_job(&s, id)?;
+    let was_paused = j.paused;
     j.paused = p;
     s.save_job(&mut j).map_err(es)?;
+    if was_paused || p {
+        // Restart the missed-backup clock on resume (and note the pause straight away).
+        s.set_last_paused(id, now_ts().as_second()).map_err(es)?;
+    }
     Ok(json!({"ok": true}))
 }
 
+/// The program file this process was started from, and its modification time then. Captured once at start, so a
+/// copy replaced on disk later (a new version dragged over the old one) no longer matches.
+static RUNNING_EXE: std::sync::OnceLock<Option<(PathBuf, std::time::SystemTime)>> = std::sync::OnceLock::new();
+
+fn running_exe() -> Option<(PathBuf, std::time::SystemTime)> {
+    let exe = std::env::current_exe().ok()?;
+    file_identity(&exe)
+}
+
+fn file_identity(p: &Path) -> Option<(PathBuf, std::time::SystemTime)> {
+    let p = p.canonicalize().ok()?;
+    let modified = std::fs::metadata(&p).ok()?.modified().ok()?;
+    Some((p, modified))
+}
+
+/// Is this agent process running the program file at `expected` as it is on disk now? The app asks at start and
+/// restarts an agent left over from an older install, which would not know newer methods.
+pub fn runs_program(running: Option<&(PathBuf, std::time::SystemTime)>, expected: &Path) -> bool {
+    match (running, file_identity(expected)) {
+        (Some(r), Some(e)) => *r == e,
+        _ => false,
+    }
+}
+
 /// Full API for the signed app (ui.sock). One JSON object in, one out.
+/// Version, build and where this agent keeps its state.
+pub fn agent_info(agent: &Agent) -> Value {
+    json!({
+        "version": env!("BACKER_VERSION"),
+        "build": env!("BACKER_BUILD"),
+        "commit": env!("BACKER_COMMIT"),
+        "os": platform::os_version(),
+        "arch": std::env::consts::ARCH,
+        "data_dir": agent.db_path.parent().map(|d| d.display().to_string()).unwrap_or_default(),
+        "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        "pid": std::process::id(),
+    })
+}
+
 pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let p = req.get("params").cloned().unwrap_or(Value::Null);
@@ -403,13 +687,48 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
             "deactivate_license" => agent.licensing.deactivate(now_ts().as_second()).map(|_| agent.licensing.json(now_ts().as_second())),
             "retry_activation" => agent.licensing.retry(now_ts().as_second()).map(|_| agent.licensing.json(now_ts().as_second())),
             "verify_job" => agent.verify_job(need()?),
+            "start_verification" => agent.start_verification(need()?, Trigger::Manual).map(|s| json!({"started": s == integrity::VerifyStart::Started})),
+            "verification_status" => Ok(agent.verification_status()),
+            "cancel_verification" => Ok(json!({"cancelled": agent.cancel_verification()})),
+            "list_verifications" => agent.list_verifications(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
+            "start_restore_test" => agent.start_restore_test(need()?, Trigger::Manual).map(|s| json!({"started": s == restore_test::TestStart::Started})),
+            "restore_test_status" => Ok(agent.restore_test_status()),
+            "cancel_restore_test" => Ok(json!({"cancelled": agent.cancel_restore_test()})),
+            "list_restore_tests" => agent.list_restore_tests(need()?, p.get("limit").and_then(Value::as_u64).unwrap_or(10) as u32),
+            "set_restore_test_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_restore_test_schedule(need()?, s)),
+            "health_report" => agent.health_json(now_ts().as_second()),
+            "set_health_report" => agent.set_health_report_enabled(p.get("enabled").and_then(Value::as_bool).unwrap_or(true), now_ts().as_second()),
+            "set_verify_schedule" => serde_json::from_value::<Schedule>(p.get("schedule").cloned().unwrap_or(Value::Null)).map_err(|e| format!("bad schedule: {e}")).and_then(|s| agent.set_verify_schedule(need()?, s)),
+            // Settings, About: which agent the app is talking to, so a mismatched one (left over from an older install) shows.
+            "agent_info" => Ok(agent_info(agent)),
+            "db_backup_status" => Ok(agent.db_backup_status(now_ts())),
+            "set_db_backup_settings" => agent.set_db_backup_settings(p.get("settings").cloned().unwrap_or(Value::Null), now_ts()),
+            "db_back_up_now" => agent.db_back_up_now(now_ts()),
+            "agent_matches" => {
+                let exe = p.get("exe").and_then(Value::as_str).ok_or("exe required")?;
+                Ok(json!({"current": runs_program(RUNNING_EXE.get_or_init(running_exe).as_ref(), Path::new(exe))}))
+            }
             "new_job_request" => Ok(json!({"request": agent.new_job_request.lock().unwrap().clone()})),
             "dismiss_new_job_request" => { *agent.new_job_request.lock().unwrap() = None; Ok(json!({"ok": true})) }
             "cancel_job" => Ok(json!({"cancelled": agent.cancel_job(need()?)})),
+            // Photos libraries in these folders (or this job's folders) whose originals are only in iCloud, so the
+            // person hears about it before the first run. Runs here because the agent is the one that can read them.
+            "check_photos" => {
+                let folders: Vec<String> = match p.get("folders").and_then(Value::as_array) {
+                    Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    None => match id {
+                        Some(j) => agent.store().map_err(es)?.get_job(j).map_err(es)?.ok_or("no such job")?.folders.into_iter().map(|f| f.source).collect(),
+                        None => vec![],
+                    },
+                };
+                serde_json::to_value(backer_engine::photos::check_folders(&folders)).map_err(|e| e.to_string())
+            }
             "save_job" => {
                 let mut job: Job = serde_json::from_value(p.get("job").cloned().unwrap_or(Value::Null)).map_err(|e| e.to_string())?;
                 Destination::parse(&job.dest_root).map_err(es)?;
-                let id = agent.store().map_err(es)?.save_job(&mut job).map_err(es)?;
+                let store = agent.store().map_err(es)?;
+                job.check_no_shared_folders(&store.list_jobs().map_err(es)?).map_err(es)?;
+                let id = store.save_job(&mut job).map_err(es)?;
                 *agent.new_job_request.lock().unwrap() = None; // the user has set up a job, so any waiting request is done
                 Ok(json!({"job_id": id}))
             }
@@ -424,6 +743,17 @@ pub fn handle_ui(agent: &Arc<Agent>, req: &Value) -> Value {
                 c.reachable().map_err(|_| "not a folder".to_string())?;
                 c.init_marker().map_err(es)?;
                 Ok(json!({"ok": true}))
+            }
+            // Wizard, Review step: which of the new job's NAS folders already hold files, so the app can warn that
+            // another computer or job may be backing up there. Reads only; a folder that can't be listed is left out.
+            "dest_folders_in_use" => {
+                let root = p.get("path").and_then(Value::as_str).ok_or("path required")?;
+                let c = agent.open_dest(root);
+                let folders = p.get("folders").and_then(Value::as_array).ok_or("folders required")?;
+                Ok(Value::Array(folders.iter().filter_map(Value::as_str).filter_map(|f| {
+                    let n = c.list_dir(f).ok()?.len();
+                    (n > 0).then(|| json!({"dest": f, "items": n}))
+                }).collect()))
             }
             // Restore (app only; assistants cannot write to this computer).
             "browse_backup" => agent.browse_backup(need()?, p.get("path").and_then(Value::as_str).unwrap_or("")),
@@ -459,6 +789,26 @@ fn paths(p: &Value) -> std::result::Result<Vec<String>, String> {
 }
 
 #[cfg(test)]
+mod exe_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_replaced_on_disk_no_longer_matches() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("backer-agent");
+        std::fs::write(&f, b"old").unwrap();
+        let running = file_identity(&f);
+        assert!(runs_program(running.as_ref(), &f));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::write(&f, b"new").unwrap();
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(later).unwrap();
+        assert!(!runs_program(running.as_ref(), &f), "a newer copy dragged over the old one");
+        assert!(!runs_program(running.as_ref(), &t.path().join("missing")));
+        assert!(!runs_program(None, &f));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
@@ -481,7 +831,7 @@ mod tests {
         assert_eq!(ui("init_destination", json!({"path": dst})) ["ok"], true);
         assert_eq!(ui("check_destination", json!({"path": dst}))["result"]["ready"], true);
         let job = Job { id: 0, name: "j".into(), folders: vec![FolderPair { source: src.to_string_lossy().into(), dest: "mac/src".into() }],
-            dest_root: dst.to_string_lossy().into(), schedule: Schedule::Daily { hour: 2, minute: 0 }, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None };
+            dest_root: dst.to_string_lossy().into(), schedule: Schedule::Daily { hour: 2, minute: 0 }, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
         let id = ui("save_job", json!({"job": job}))["result"]["job_id"].as_i64().unwrap();
         T { _t: t, src, dst, agent, id }
     }
@@ -503,6 +853,39 @@ mod tests {
         assert_eq!(r["result"][0]["outcome"], "Removed");
         assert_eq!(r["result"][1]["outcome"], "NotListed");
         assert!(!t.dst.join("mac/src/b").exists() && t.dst.join("mac/src/a").exists());
+    }
+
+    #[test]
+    fn a_second_job_cannot_use_a_nas_folder_another_job_already_uses() {
+        let t = setup();
+        let ui = |m: &str, p: Value| handle_ui(&t.agent, &json!({"method": m, "params": p}));
+        let mut other = t.agent.store().unwrap().get_job(t.id).unwrap().unwrap();
+        other.id = 0;
+        other.name = "other".into();
+        other.folders[0].source = t.dst.parent().unwrap().join("elsewhere/src").to_string_lossy().into();
+        for dest in ["mac/src", "MAC/Src", "mac/src/inner", "mac"] {
+            other.folders[0].dest = dest.into();
+            let r = ui("save_job", json!({"job": other}));
+            assert_eq!(r["ok"], false, "{dest} overlaps mac/src");
+            assert!(r["error"].as_str().unwrap().contains("already used by the job"), "{r}");
+        }
+        other.folders[0].dest = "mac/src2".into();
+        assert_eq!(ui("save_job", json!({"job": other}))["ok"], true);
+        // Editing the first job (same id) is not a clash with itself.
+        let me = t.agent.store().unwrap().get_job(t.id).unwrap().unwrap();
+        assert_eq!(ui("save_job", json!({"job": me}))["ok"], true);
+    }
+
+    #[test]
+    fn the_wizard_is_told_which_nas_folders_already_hold_files() {
+        let t = setup();
+        let ui = |m: &str, p: Value| handle_ui(&t.agent, &json!({"method": m, "params": p}));
+        fs::create_dir_all(t.dst.join("Documents")).unwrap();
+        fs::write(t.dst.join("Documents/someone-elses.txt"), b"x").unwrap();
+        fs::create_dir_all(t.dst.join("Empty")).unwrap();
+        fs::write(t.dst.join("Empty/.backer-1-1.part"), b"x").unwrap(); // Backer's own temp files don't count
+        let r = ui("dest_folders_in_use", json!({"path": t.dst, "folders": ["Documents", "Empty", "Missing"]}));
+        assert_eq!(r["result"], json!([{"dest": "Documents", "items": 1}]));
     }
 
     #[test]
@@ -613,6 +996,20 @@ mod tests {
     }
 
     #[test]
+    fn agent_info_reports_its_version_build_and_data_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let agent = Agent::new_sync(t.path().join("db.sqlite"), TimeZone::UTC).unwrap();
+        let r = handle_ui(&agent, &json!({"method": "agent_info", "params": {}}));
+        assert_eq!(r["ok"], true);
+        let i = &r["result"];
+        assert_eq!(i["version"], env!("BACKER_VERSION"));
+        assert!(!i["version"].as_str().unwrap().is_empty());
+        assert!(!i["build"].as_str().unwrap().is_empty());
+        assert_eq!(i["data_dir"], t.path().display().to_string());
+        assert!(!i["os"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
     fn after_the_trial_backups_stop_but_reading_and_verify_keep_working() {
         let t = tempfile::tempdir().unwrap();
         let (src, dst) = (t.path().join("src"), t.path().join("nas"));
@@ -627,7 +1024,7 @@ mod tests {
         assert_eq!(ui("license_status", json!({}))["result"]["state"], "expired");
         ui("init_destination", json!({"path": dst}));
         let job = Job { id: 0, name: "j".into(), folders: vec![FolderPair { source: src.to_string_lossy().into(), dest: "mac/src".into() }],
-            dest_root: dst.to_string_lossy().into(), schedule: Schedule::Daily { hour: 2, minute: 0 }, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None };
+            dest_root: dst.to_string_lossy().into(), schedule: Schedule::Daily { hour: 2, minute: 0 }, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
         let id = ui("save_job", json!({"job": job}))["result"]["job_id"].as_i64().unwrap();
         // Starting is refused with a message people can act on, from the app and from an assistant alike.
         let msg = ui("run_job", json!({"job_id": id}))["error"].as_str().unwrap().to_string();
@@ -729,7 +1126,7 @@ mod restore_tests {
         let ui = |m: &str, p: Value| handle_ui(&agent, &json!({"method": m, "params": p}));
         ui("init_destination", json!({"path": dst}));
         let job = Job { id: 0, name: "j".into(), folders: vec![FolderPair { source: src.to_string_lossy().into(), dest: "mac/src".into() }],
-            dest_root: dst.to_string_lossy().into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None };
+            dest_root: dst.to_string_lossy().into(), schedule: Schedule::Manual, paused: false, catch_up: true, exclude_names: vec![], max_file_bytes: None, alert_after_days: None };
         let id = ui("save_job", json!({"job": job}))["result"]["job_id"].as_i64().unwrap();
         agent.start_job(id).unwrap();
         (t, src, agent, id)
