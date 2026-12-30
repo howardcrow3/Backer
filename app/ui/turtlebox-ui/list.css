@@ -1,0 +1,102 @@
+/* Turtlebox list (v0.10): one list and table control for every app. Rules and API in docs/LIST.md.
+   Tokens only, so light and dark both work. Logic lives in js/tb-list.js; views are
+   svelte/TbList.svelte and js/tb-list-dom.js. Every class starts with tb-list. */
+
+.tb-list{--tb-list-row:30px;--tb-list-head:28px;display:grid;gap:8px;min-width:0;font-size:12.5px;color:var(--body)}
+.tb-list [hidden]{display:none!important}
+.tb-list[data-density="comfortable"]{--tb-list-row:38px;font-size:13px}
+
+/* Toolbar: the app's own filters on the left, then search, then the count on the right. */
+.tb-list-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:26px}
+.tb-list-bar>.tb-list-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tb-list-search{position:relative;flex:1 1 220px;max-width:320px}
+.tb-list-search input{width:100%;height:26px;padding:0 26px 0 10px;border:1px solid var(--control);border-radius:var(--r-sm);background:var(--surface);color:var(--ink);font:450 12.5px var(--sans)}
+.tb-list-search input:focus-visible{outline:none;border-color:var(--ink)}
+.tb-list-search button{position:absolute;right:3px;top:3px;width:20px;height:20px;padding:0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--muted);cursor:pointer;line-height:1;font-size:14px}
+.tb-list-search button:hover{background:var(--hover);color:var(--ink)}
+.tb-list-count{margin-left:auto;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+
+/* Bulk bar: shows while anything is selected. The app puts its actions in it. */
+.tb-list-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:34px;padding:4px 10px;background:var(--accent-soft);border:1px solid var(--accent);border-radius:var(--r-sm);color:var(--ink)}
+.tb-list-bulk>b{font-weight:600;margin-right:4px}
+.tb-list-bulk .tb-list-clear{margin-left:auto}
+
+/* Body and optional detail panel beside it. */
+.tb-list-split{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0}
+.tb-list-split[data-detail="true"]{grid-template-columns:minmax(0,1fr) var(--tb-list-detail,320px)}
+.tb-list-scroll{position:relative;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);overflow:auto;max-height:var(--tb-list-max,none);min-width:0}
+.tb-list-detail{position:sticky;top:0;display:grid;gap:10px;align-content:start;padding:14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);max-height:var(--tb-list-max,none);overflow:auto}
+.tb-list-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--ink);font-weight:600}
+
+/* Table */
+.tb-list-table{width:100%;border-collapse:separate;border-spacing:0;table-layout:auto}
+.tb-list-table th{position:sticky;top:0;z-index:1;height:var(--tb-list-head);padding:0 10px;background:var(--surface);border-top:0;border-bottom:1px solid var(--line);color:var(--muted);font-size:11px;font-weight:500;text-align:left;white-space:nowrap;vertical-align:middle}
+.tb-list-table td{height:var(--tb-list-row);padding:0 10px;border-bottom:1px solid var(--line);vertical-align:middle}
+.tb-list-table tbody tr:last-child td{border-bottom:0}
+.tb-list-table .tb-list-r{text-align:right;font-variant-numeric:tabular-nums}
+.tb-list-table .tb-list-c{text-align:center}
+.tb-list-table td.tb-list-r{color:var(--ink)}
+.tb-list-table td.tb-list-nowrap{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:var(--tb-list-cell-max,280px)}
+
+/* Sortable headers: the whole header is the button, the arrow shows only on the sorted column (and on hover). */
+.tb-list-sort{all:unset;display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:inherit;font:inherit;border-radius:var(--r-sm)}
+.tb-list-r .tb-list-sort{flex-direction:row-reverse}
+.tb-list-sort:hover{color:var(--ink)}
+.tb-list-table .tb-list-sort:hover:not(:disabled){background:transparent}
+.tb-list-sort:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.tb-list-sort::after{content:"";width:0;height:0;border:4px solid transparent;border-top-color:currentColor;border-bottom-width:0;opacity:0;transition:transform .12s}
+.tb-list-sort:hover::after{opacity:.4}
+th[aria-sort="ascending"] .tb-list-sort,th[aria-sort="descending"] .tb-list-sort{color:var(--ink)}
+th[aria-sort="ascending"] .tb-list-sort::after{opacity:1;transform:rotate(180deg)}
+th[aria-sort="descending"] .tb-list-sort::after{opacity:1}
+
+/* Rows: hover, the keyboard row (active), selected and open. */
+.tb-list-row{cursor:default}
+.tb-list-table[data-openable="true"] .tb-list-row{cursor:pointer}
+.tb-list-row:hover td{background:var(--hover)}
+.tb-list-row[aria-selected="true"] td{background:var(--accent-soft)}
+.tb-list-row[data-open="true"] td{background:var(--selected)}
+.tb-list-row:focus{outline:none}
+.tb-list-row:focus-visible td{box-shadow:inset 0 1px 0 var(--ink),inset 0 -1px 0 var(--ink)}
+.tb-list-row:focus-visible td:first-child{box-shadow:inset 2px 0 0 var(--ink),inset 0 1px 0 var(--ink),inset 0 -1px 0 var(--ink)}
+.tb-list-row:focus-visible td:last-child{box-shadow:inset -2px 0 0 var(--ink),inset 0 1px 0 var(--ink),inset 0 -1px 0 var(--ink)}
+.tb-list-pick{width:28px;padding-right:0!important}
+.tb-list-pick input{width:auto;height:auto;margin:0;vertical-align:middle;cursor:pointer}
+.tb-list-acts{width:1px;white-space:nowrap;text-align:right}
+/* Row actions: icon buttons that show on hover or keyboard focus, never the only way to reach the action. */
+.tb-list-row .tb-list-hover{opacity:0;transition:opacity .1s}
+.tb-list-row:hover .tb-list-hover,.tb-list-row:focus-within .tb-list-hover,.tb-list-row[data-active="true"] .tb-list-hover{opacity:1}
+.tb-list-iconbtn{display:inline-grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--body);cursor:pointer}
+.tb-list-iconbtn:hover{background:var(--hover);color:var(--ink)}
+.tb-list-expand td{background:var(--paper);height:auto;padding:10px}
+
+/* Inline edit: looks like text until hovered or focused. */
+.tb-list-edit{width:100%;min-width:90px;height:22px;padding:0 6px;margin:0 -7px;border:1px solid transparent;border-radius:var(--r-sm);background:transparent;color:var(--ink);font:inherit}
+.tb-list-edit::placeholder{color:var(--muted)}
+.tb-list-row:hover .tb-list-edit,.tb-list-edit:hover{border-color:var(--line);background:var(--surface)}
+.tb-list-edit:focus,.tb-list-edit:focus-visible{outline:none;border-color:var(--ink);background:var(--surface)}
+select.tb-list-edit{appearance:auto;padding-right:2px}
+
+/* Spacers for virtual scrolling. */
+.tb-list-spacer td{height:auto;padding:0;border:0}
+
+/* States: the header stays and one row explains. */
+.tb-list-state td{height:auto;padding:28px 16px;text-align:center;color:var(--muted);background:var(--surface)!important}
+.tb-list-msg{display:grid;gap:6px;justify-items:center;max-width:440px;margin:0 auto}
+.tb-list-msg b{color:var(--ink);font-weight:600;font-size:13px}
+.tb-list-msg p{margin:0}
+.tb-list-msg .tb-list-msg-acts{display:flex;gap:8px;margin-top:4px;flex-wrap:wrap;justify-content:center}
+.tb-list-state[data-state="error"] .tb-list-msg b{color:var(--danger)}
+.tb-list-skel td{border-bottom:1px solid var(--line)}
+.tb-list-skel i{display:block;height:8px;border-radius:var(--r-pill);background:var(--selected);width:70%;animation:tb-list-pulse 1.2s ease-in-out infinite}
+.tb-list-skel td:nth-child(2n) i{width:45%}
+@keyframes tb-list-pulse{50%{opacity:.45}}
+.tb-list[aria-busy="true"] .tb-list-count::before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;border:1.5px solid var(--muted);border-right-color:transparent;border-radius:50%;animation:tb-list-spin .7s linear infinite;vertical-align:-1px}
+@keyframes tb-list-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.tb-list-skel i,.tb-list[aria-busy="true"] .tb-list-count::before{animation:none}.tb-list-sort::after{transition:none}}
+
+/* Screen-reader-only text. */
+.tb-list-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* Narrow windows: the detail panel goes under the list. */
+@media (max-width:900px){.tb-list-split[data-detail="true"]{grid-template-columns:minmax(0,1fr)}.tb-list-detail{position:static}}

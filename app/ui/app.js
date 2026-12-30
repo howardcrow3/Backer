@@ -14,6 +14,7 @@ const fmtDur = ms => { const t = Math.round((ms || 0) / 1000); if (!t) return ms
 const runMs = r => r.stats.duration_ms || (r.finished ? (r.finished - r.started) * 1000 : 0);
 const triggerText = t => ({ schedule: 'Started by schedule', manual: 'Started by you' }[t] || '');
 const isDest = m => /^destination not ready/i.test(m || '');
+const isStalled = m => /^stalled:/i.test(m || '');
 const isWin = /Windows/.test(navigator.userAgent);
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || 'folder';
 const hhmm = s => `${String(s.hour).padStart(2, '0')}:${String(s.minute).padStart(2, '0')}`;
@@ -76,27 +77,24 @@ async function showLicense() {
   b.innerHTML = `<span>${l.state === 'expired' ? 'Your free trial has ended, so backups are paused. Your backed-up files and history are untouched.' : `Your free trial ends in ${l.days_left} day${l.days_left === 1 ? '' : 's'}.`}</span> <button class="pri" data-buy>Buy Backer</button> <button data-go="settings">Enter a key</button>`;
 }
 
-// Trial and license status in the account pill (second line) and the license block at the top of its menu.
+// Trial and license status in the account pill (second line) and the tag in the menu's header row. Buy shows in the
+// header only near the end of the trial or after it; Enter a key is in Settings, License (the tag opens it).
 function trialIndicator(l) {
-  const t = $('#trial'), p = $('#pill-lic'); if (!t || !p) return;
-  if (l.store || l.state === 'licensed' || l.state === 'grace') { t.hidden = true; p.textContent = l.state === 'grace' ? 'Confirming license' : 'Licensed'; p.className = 's'; return; }
-  const ended = l.state === 'expired', soon = !ended && l.days_left <= 5;
-  const left = `${l.days_left} day${l.days_left === 1 ? '' : 's'} left`;
-  p.textContent = ended ? 'Trial ended · paused' : `Trial · ${left}`;
-  p.className = 's' + (ended ? ' ended' : soon ? ' soon' : '');
-  t.className = 'lic' + (ended ? ' ended' : '');
-  t.innerHTML = `<div class="t-days">${ended ? 'Your free trial has ended' : `Free trial · ${left}`}</div><div class="t-sub">${ended ? 'Backups are paused until you enter a license key.' : 'Everything works during the trial.'}</div><button class="pri" data-buy>Buy Backer</button><button data-go="settings" data-sec="license">Enter a key</button>`;
-  t.hidden = false;
+  const p = $('#pill-lic'), tag = $('#lic-tag'), buy = $('#menu-buy'); if (!p) return;
+  const m = menuLicTag(l); if (!m) return;
+  p.textContent = m.text;
+  p.className = 's' + (m.tone === 'ok' ? '' : ' ' + m.tone);
+  if (tag) { tag.textContent = m.short; tag.title = m.text; tag.className = 'tag ' + m.tone; tag.hidden = false; }
+  if (buy) buy.hidden = !m.buy;
 }
 
-// App updates. Checked at most every 6 hours while the window is open; the user decides when to install.
-let lastUpdateCheck = 0, pendingUpdate = null;
+// App updates. The tray app checks on its own at start and every few hours, even while this window is hidden
+// (a hidden window's timers are slowed or paused, so the window no longer checks itself). Each redraw only asks what
+// the last check found, which needs no network. The button in Settings checks now. The user decides when to install.
 async function checkForUpdate(force = false) {
   if (STORE) return null;
-  if (!force && Date.now() - lastUpdateCheck < 6 * 3600 * 1000) return pendingUpdate;
-  lastUpdateCheck = Date.now();
-  try { pendingUpdate = await T.core.invoke('check_update'); } catch (e) { if (force) throw e; }
-  return pendingUpdate;
+  if (force) return await T.core.invoke('check_update');
+  try { return await T.core.invoke('pending_update'); } catch { return null; }
 }
 async function showUpdate(force = false) {
   const u = await checkForUpdate(force);
@@ -147,16 +145,19 @@ async function render() {
   }
 }
 
-function renderJobs(jobs, pending) {
+async function renderJobs(jobs, pending) {
+  const report = jobs.length ? await call('health_report').catch(() => null) : null;
   const rows = jobs.map(j => `<tr>
     <td><a href="#" data-open="${j.job.id}"><b>${esc(j.job.name)}</b></a></td>
-    <td>${statusPill(j)}</td><td>${schedText(j.job.schedule)}</td>
+    <td>${statusPill(j)}</td><td class="nw">${integrityUi.cell(j)}</td><td>${schedText(j.job.schedule)}</td>
     <td>${j.running ? '—' : fmtTime(j.next_run)}</td>
     <td style="text-align:right"><button class="link" data-run="${j.job.id}">Run now</button>
       <button class="link" data-pause="${j.job.id}" data-p="${j.job.paused}">${j.job.paused ? 'Resume' : 'Pause'}</button></td></tr>`).join('');
   $('#main').innerHTML = `<div class="row"><div style="flex:1"><h1>Jobs</h1><div class="sub">Backups of folders on this Mac to your NAS.</div></div><button class="pri" id="new">New job</button></div>
     ${pending ? `<div class="banner">${pending} files were deleted from your Mac. They are still on the NAS. <a href="#deleted" data-go="deleted">Review</a></div>` : ''}
-    ${jobs.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Schedule</th><th>Next run</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="card">No backup jobs yet. Create one to get started.</div>'}`;
+    ${healthReportUi.card(report)}
+    ${integrityUi.health(jobs)}
+    ${jobs.length ? `<table><thead><tr><th>Name</th><th>Status</th><th>Integrity</th><th>Schedule</th><th>Next run</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="card">No backup jobs yet. Create one to get started.</div>'}`;
   $('#new').onclick = () => wizard();
 }
 
@@ -165,6 +166,7 @@ function resultPill(r) {
   const s = r.stats, bits = [];
   if (r.status === 'running') return '<span class="pill run">Running</span>';
   if (r.status === 'ok') return '<span class="pill ok">Synced</span>';
+  if (r.status === 'failed' && isStalled(r.message)) return '<span class="pill bad-p">Stalled</span> <span class="note">No progress, so Backer stopped it</span>';
   if (r.status === 'failed') return `<span class="pill bad-p">Failed</span> <span class="note">${esc(isDest(r.message) ? 'NAS not reachable' : r.message || '')}</span>`;
   if (r.status === 'cancelled') return '<span class="pill warn">Cancelled</span> <span class="note">Stopped before it finished</span>';
   if (s.warnings) bits.push(`${fmtN(s.warnings)} couldn’t be read`);
@@ -179,15 +181,17 @@ function sparkline(runs) {
 }
 
 async function renderDetail(id) {
-  const [j, runs] = await Promise.all([call('get_job', { job_id: id }), call('list_runs', { job_id: id, limit: Math.max(histLimit, 15) })]);
+  const [j, runs, checks] = await Promise.all([call('get_job', { job_id: id }), call('list_runs', { job_id: id, limit: Math.max(histLimit, 15) }), call('list_verifications', { job_id: id, limit: 12 }).catch(() => [])]);
   const shown = runs.filter(r => histFilter === 'all' || needsAttention(r)).slice(0, histLimit);
   const rr = shown.map(r => `<tr class="click" tabindex="0" data-openrun="${r.id}"><td><b>${fmtTime(r.started)}</b></td><td class="num dim">${fmtDur(runMs(r))}</td><td class="num">${fmtN(r.stats.copied)}</td><td class="num">${r.stats.bytes ? fmtBytes(r.stats.bytes) : '—'}</td><td>${resultPill(r)}</td><td class="chev" aria-hidden="true">›</td></tr>`).join('');
   const last = runs[0];
   $('#main').innerHTML = `<div class="sub"><a href="#" data-back>Jobs</a> / ${esc(j.job.name)}</div>
     <div class="row"><h1 style="flex:1">${esc(j.job.name)} ${statusPill(j)}</h1><button data-test="${id}">Test NAS</button><button data-verify="${id}">Verify backup</button><button data-browse="${id}">Browse and restore</button><button class="danger-o" data-delete="${id}">Delete job</button><button class="pri" data-run="${id}">Run now</button></div>
+    ${photosUi.forJob(id, () => { if (detailId === id && !runId) render(); })}
+    ${integrityUi.card(j.integrity, id, checks)}
+    ${restoreTestUi.card(j.restore_test, id, !!(j.integrity && j.integrity.files))}
     <div class="card"><div class="sub">Folders</div>${j.job.folders.map(f => `<div class="mono">${esc(f.source)} → ${esc(f.dest)}</div>`).join('')}<div class="sub" style="margin-top:8px">Schedule: ${schedText(j.job.schedule)} · Next: ${fmtTime(j.next_run)}</div></div>
     <div class="card"><div class="row"><div class="sub" style="flex:1">Left out</div><button class="link" data-excl="${id}">Edit…</button></div>${(j.job.exclude_names || []).length ? `<div class="mono">${j.job.exclude_names.map(esc).join(' · ')}</div>` : '<div class="dim">Nothing besides system files such as .DS_Store and Thumbs.db.</div>'}</div>
-    ${integrityUi.card(j.integrity, id)}
     ${last ? `<div class="card strip"><div><div class="lbl">Last backup</div><div class="big">${fmtTime(last.started)}</div><div>${resultPill(last)}</div></div><div><div class="lbl">Last ${Math.min(15, runs.length)} runs · taller means more copied</div>${sparkline(runs)}</div></div>` : ''}
     <div class="row" style="margin-top:24px"><h2 style="flex:1;margin:0">Run history</h2><span class="chips"><button class="chip ${histFilter === 'all' ? 'on' : ''}" data-hist="all">All</button><button class="chip ${histFilter === 'attention' ? 'on' : ''}" data-hist="attention">Needs attention</button></span></div>
     ${rr ? `<table class="hist" style="margin-top:8px"><thead><tr><th>Started</th><th class="num">Duration</th><th class="num">Copied</th><th class="num">Size</th><th>Result</th><th></th></tr></thead><tbody>${rr}</tbody></table>` : `<div class="card">${runs.length ? 'No runs needed attention.' : 'No runs yet.'}</div>`}
@@ -211,6 +215,10 @@ const HINTS = {
 const tile = (label, val, sub, cls = '') => `<div class="card tile"><span class="lbl">${label}</span><span class="fig ${cls}">${val}</span>${sub ? `<span class="lbl">${sub}</span>` : ''}</div>`;
 
 function issueHtml(g, jobId) {
+  if (g.kind === 'warning' && photosUi.isWarning(g.cause)) {
+    const p = photosUi.issue(g);
+    return `<details class="issue" open><summary><span class="ic wn">▲</span><span class="grow"><b>${p.title}</b><span class="lbl block">${esc(p.hint)}</span></span><span class="chev" aria-hidden="true">›</span></summary></details>`;
+  }
   const err = g.kind === 'error', n = g.count, dest = err && isDest(g.cause);
   const why = dest ? g.cause.replace(/^destination not ready:?\s*/i, '') : '';
   const unit = g.cause === 'Folder can’t be opened' ? 'folder' : 'file';
@@ -234,6 +242,7 @@ async function renderRun(id) {
   else if (r.status === 'ok') banner = ['ok', 'Backed up with nothing to look at', `${fmtN(s.copied)} file${s.copied === 1 ? '' : 's'} copied, ${fmtN(s.unchanged)} already on your NAS. Nothing was removed from it.`];
   else if (r.status === 'warnings') banner = ['wn', `Finished with ${fmtN(issues)} thing${issues === 1 ? '' : 's'} to look at`, `Everything else was copied. ${fmtN(s.copied)} file${s.copied === 1 ? '' : 's'} are now on your NAS, and nothing was removed from it.`];
   else if (r.status === 'cancelled') banner = ['wn', 'Stopped before it finished', `${fmtN(s.copied)} file${s.copied === 1 ? '' : 's'} were copied and are safe on your NAS. Nothing was removed from it.`];
+  else if (isStalled(r.message)) banner = ['er', 'Backup stalled, so Backer stopped it', `${r.message.replace(/^stalled: /i, '').replace(/^./, c => c.toUpperCase())}. ${s.copied ? `${fmtN(s.copied)} files were copied before it stopped and are safe on your NAS.` : 'Nothing was removed from your NAS.'} Backer will try again at the next scheduled time.`];
   else banner = ['er', isDest(r.message) ? 'Backup didn’t run: your NAS wasn’t reachable' : 'Backup didn’t finish', s.copied ? `${fmtN(s.copied)} files were copied before it stopped. Nothing was removed from your NAS.` : 'Nothing was copied and nothing was removed from your NAS. Backer will try again at the next scheduled time.'];
   const sub = [triggerText(s.trigger), runLive ? '' : `took ${fmtDur(runMs(r)) === '—' ? 'under a second' : fmtDur(runMs(r))}`, r.finished ? `finished ${fmtClock(r.finished)}` : ''].filter(Boolean).join(' · ');
   const dash = v => nothing ? '—' : v;
@@ -298,26 +307,46 @@ async function exportLog() {
 // Ticked rows on the Deleted files page. The page redraws every few seconds, so the ticks live here, not in the DOM.
 const deletedPicked = new Set();
 const pickKey = (job, path) => `${job}\t${path}`;
+// The shared Turtlebox list (turtlebox-ui/tb-list-dom.js), loaded as a module by list.js.
+const tbListReady = new Promise(r => window.tbList ? r() : window.addEventListener('tb-list-ready', () => r(), { once: true }));
+// The list stays mounted while the page refreshes, so focus, ticks, sort and search survive the 3-second redraw.
+let deletedList = null, deletedHost = null;
+const DELETED_COLUMNS = [
+  { id: 'dest_path', label: 'File', render: (td, d) => { td.classList.add('mono', 'tb-list-nowrap'); td.textContent = d.dest_path; td.title = d.dest_path; } },
+  { id: 'detected', label: 'Detected', kind: 'date', format: v => fmtTime(v) },
+  { id: 'size', label: 'Size', align: 'right', format: v => fmtBytes(v) },
+];
 async function renderDeleted() {
   const list = await call('list_deleted');
-  const listed = new Set(list.map(d => pickKey(d.job_id, d.dest_path)));
-  for (const k of [...deletedPicked]) if (!listed.has(k)) deletedPicked.delete(k);
-  $('#main').innerHTML = `<h1>Deleted files</h1><div class="sub">Deleted on your Mac but still on the NAS. Nothing is removed until you say so.</div>
-    ${list.length ? `<table><thead><tr><th></th><th>File</th><th>Detected</th><th>Size</th></tr></thead><tbody>${list.map(d => `<tr><td><input type="checkbox" style="width:auto;height:auto" data-job="${d.job_id}" value="${esc(d.dest_path)}" ${deletedPicked.has(pickKey(d.job_id, d.dest_path)) ? 'checked' : ''}></td><td class="mono">${esc(d.dest_path)}</td><td>${fmtTime(d.detected)}</td><td>${fmtBytes(d.size)}</td></tr>`).join('')}</tbody></table>
-    <div class="row" style="margin-top:12px"><button id="keep">Keep on NAS</button><button class="bad" id="rm">Remove from NAS…</button></div>` : '<div class="card">Nothing to review.</div>'}`;
-  document.querySelectorAll('#main input[data-job]').forEach(i => i.addEventListener('change', () => { const k = pickKey(i.dataset.job, i.value); i.checked ? deletedPicked.add(k) : deletedPicked.delete(k); }));
-  const picked = () => [...document.querySelectorAll('#main input[data-job]:checked')].map(i => ({ job: +i.dataset.job, path: i.value }));
-  const byJob = ps => ps.reduce((m, p) => ((m[p.job] ||= []).push(p.path), m), {});
-  if ($('#keep')) $('#keep').onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); deletedPicked.clear(); render(); };
-  if ($('#rm')) $('#rm').onclick = () => {
-    const ps = picked(); if (!ps.length) return;
-    const d = $('#dlg');
-    d.innerHTML = `<h1>Remove ${ps.length} file${ps.length > 1 ? 's' : ''} from the NAS?</h1><p>They will be permanently deleted from the NAS. This cannot be undone and there are no earlier versions.</p>
-      <div class="card mono">${ps.slice(0, 5).map(p => esc(p.path)).join('<br>')}${ps.length > 5 ? `<br>…and ${ps.length - 5} more` : ''}</div>
-      <div class="row" style="justify-content:flex-end"><button id="c">Cancel</button><button class="bad" id="go">Remove ${ps.length}</button></div>`;
-    d.showModal(); $('#c', d).onclick = () => d.close();
-    $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); deletedPicked.clear(); d.close(); render(); };
-  };
+  await tbListReady;
+  const rows = list.map(d => ({ ...d, key: pickKey(d.job_id, d.dest_path) }));
+  if (deletedList && deletedHost && document.body.contains(deletedHost)) { deletedList.update({ rows }); return; }
+  $('#main').innerHTML = `<h1>Deleted files</h1><div class="sub">Deleted on your Mac but still on the NAS. Nothing is removed until you say so.</div><div id="deleted-list"></div>`;
+  deletedHost = $('#deleted-list');
+  deletedList = window.tbList.mountList(deletedHost, {
+    rows, columns: DELETED_COLUMNS, key: d => d.key, label: 'Deleted files', noun: 'file', search: 'Filter by name or folder',
+    selectable: true, selected: new Set(deletedPicked), sort: { by: 'detected', dir: 'desc' },
+    emptyTitle: 'Nothing to review', emptyBody: 'Files you delete on your Mac show up here while they are still on the NAS.',
+    onchange: ({ selected }) => { deletedPicked.clear(); for (const k of selected) deletedPicked.add(k); },
+    bulk: (el, keys, clear) => {
+      const keep = Object.assign(document.createElement('button'), { textContent: 'Keep on NAS', id: 'keep' });
+      const rm = Object.assign(document.createElement('button'), { textContent: 'Remove from NAS…', id: 'rm', className: 'bad' });
+      el.append(keep, rm);
+      const picked = () => keys.map(k => { const [job, ...p] = k.split('\t'); return { job: +job, path: p.join('\t') }; });
+      keep.onclick = async () => { for (const [job, paths] of Object.entries(byJob(picked()))) await call('keep_deleted', { job_id: +job, paths }); clear(); render(); };
+      rm.onclick = () => confirmRemove(picked(), clear);
+    },
+  });
+}
+const byJob = ps => ps.reduce((m, p) => ((m[p.job] ||= []).push(p.path), m), {});
+function confirmRemove(ps, clear) {
+  if (!ps.length) return;
+  const d = $('#dlg');
+  d.innerHTML = `<h1>Remove ${ps.length} file${ps.length > 1 ? 's' : ''} from the NAS?</h1><p>They will be permanently deleted from the NAS. This cannot be undone and there are no earlier versions.</p>
+    <div class="card mono">${ps.slice(0, 5).map(p => esc(p.path)).join('<br>')}${ps.length > 5 ? `<br>…and ${ps.length - 5} more` : ''}</div>
+    <div class="row" style="justify-content:flex-end"><button id="c">Cancel</button><button class="bad" id="go">Remove ${ps.length}</button></div>`;
+  d.showModal(); $('#c', d).onclick = () => d.close();
+  $('#go', d).onclick = async () => { for (const [job, paths] of Object.entries(byJob(ps))) await call('remove_deleted', { job_id: +job, paths }); clear(); d.close(); render(); };
 }
 
 // ---- Browse and restore (spec FR-31). Reads the NAS; asks before replacing anything on this computer.
@@ -443,7 +472,8 @@ async function renderSettings() {
   if (STORE) {
     const lic = await call('license_status');
     const dbb = await call('db_backup_status').catch(() => null);
-    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div>${dbBackupUi.html(dbb)}${usageUi.html()}${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
+    const hr = await call('health_report').catch(() => null);
+    $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-login">Start at login</h2><div class="card"><label><input type="checkbox" id="loginitem"> Start Backer when I log in</label> <span id="loginnote" class="sub"></span></div><div class="sub">Scheduled backups run while Backer is running in the menu bar.</div>${healthReportUi.settingsHtml(hr)}${dbBackupUi.html(dbb)}${usageUi.html()}${aboutUi.html(await aboutUi.load(T.core.invoke, call), isWin)}`;
     wireDbBackup();
     const cb = $('#loginitem'), note = $('#loginnote');
     const show = st => { cb.checked = st === 'on' || st === 'approval'; note.textContent = st === 'approval' ? 'Allow Backer in System Settings, General, Login Items.' : ''; };
@@ -456,8 +486,9 @@ async function renderSettings() {
   const cfg = await T.core.invoke('mcp_config').catch(() => '');
   const lic = await call('license_status');
   const dbb = await call('db_backup_status').catch(() => null);
-  $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-updates">Updates</h2><div class="card">Backer ${esc(await appVersion())}</div><div class="row"><button data-checkupdate>Check for updates</button></div>${loginHtml()}${dbBackupUi.html(dbb)}${usageUi.html()}<h2 id="s-assistants">AI assistants (MCP)</h2>
-    <div class="sub">Approved assistants can see jobs, run them, pause them, change schedules and delete a whole job (they must give its exact name), and ask you to set up a new job (you choose the folders, NAS and times). They cannot delete files from the NAS, or choose or change folders or destinations.</div>
+  const hr = await call('health_report').catch(() => null);
+  $('#main').innerHTML = `<h1>Settings</h1>${licenseHtml(lic)}<h2 id="s-updates">Updates</h2><div class="card">Backer ${esc(await appVersion())}</div><div class="row"><button data-checkupdate>Check for updates</button></div>${loginHtml()}${healthReportUi.settingsHtml(hr)}${dbBackupUi.html(dbb)}${usageUi.html()}<h2 id="s-assistants">AI assistants (MCP)</h2>
+    <div class="sub">Approved assistants can see jobs and the backup report ("am I backed up?"), run them, pause them, change schedules and delete a whole job (they must give its exact name), and ask you to set up a new job (you choose the folders, NAS and times). They cannot delete files from the NAS, or choose or change folders or destinations.</div>
     ${clients.length ? `<table><thead><tr><th>Program</th><th>Status</th><th>Last used</th><th></th></tr></thead><tbody>${clients.map(c => `<tr><td>${esc(c.client.name)}<div class="mono" style="color:var(--ink-muted)">${esc(c.identity.slice(0, 60))}</div></td><td>${c.client.approved ? '<span class="pill ok">Approved</span>' : '<span class="pill warn">Waiting for you</span>'}</td><td>${fmtTime(c.client.last_used)}</td>
       <td style="text-align:right">${c.client.approved ? '' : `<button class="pri" data-approve="${esc(c.identity)}">Allow</button> `}<button data-revoke="${esc(c.identity)}">${c.client.approved ? 'Revoke' : 'Deny'}</button></td></tr>`).join('')}</tbody></table>` : '<div class="card">No assistant has tried to connect.</div>'}
     <h2>Connect an assistant</h2>
@@ -514,7 +545,7 @@ function wizard(suggested = '') {
   const d = $('#dlg'); let error = '';
   const draw = () => {
     const body = [
-      `<h1>Which folders do you want to back up?</h1>${w.folders.map((f, i) => `<div class="card row"><span class="mono" style="flex:1">${esc(f)}</span><button class="link" data-rm="${i}">Remove</button></div>`).join('')}<button id="add">Add folder…</button>`,
+      `<h1>Which folders do you want to back up?</h1>${w.folders.map((f, i) => `<div class="card row"><span class="mono" style="flex:1">${esc(f)}</span><button class="link" data-rm="${i}">Remove</button></div>`).join('')}<button id="add">Add folder…</button>${photosUi.banner(w.photos)}`,
       nasStep.html(w),
       `<h1>When should it run?</h1><label>Schedule</label><select id="sched">${[['manual', 'Only when I click Run now'], ['every_minutes', 'Every few minutes'], ['every_hours', 'Every few hours'], ['daily', 'Every day'], ['weekly', 'Certain days'], ['monthly', 'Once a month'], ['on_change', 'When files change']].map(([v, t]) => `<option value="${v}" ${w.sched === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         ${w.sched === 'every_minutes' ? `<label>Minutes</label><input id="minutes" type="number" min="5" max="1440" step="1" value="${w.minutes}"><div class="sub">Between 5 and 1440. Counted from the start of the last backup; a run still in progress is never doubled up.</div>` : ''}
@@ -525,19 +556,29 @@ function wizard(suggested = '') {
         ${w.sched === 'weekly' ? `<label>Days</label><div class="row">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n, i) => `<label style="margin:0"><input type="checkbox" style="width:auto;height:auto" data-day="${i + 1}" ${w.days.includes(i + 1) ? 'checked' : ''}> ${n}</label>`).join('')}</div>` : ''}
         <label style="margin-top:12px"><input id="catch" type="checkbox" style="width:auto;height:auto" ${w.catch_up ? 'checked' : ''}> Run at the next opportunity if the Mac was asleep</label>`,
       `<h1>A few options</h1><label>Skip files larger than (GB, blank for no limit)</label><input id="max" type="number" min="1" value="${esc(w.max_gb)}"><label>Alert me if there is no successful backup for this many days (blank for no alert)</label><input id="alertdays" type="number" min="1" value="${esc(w.alert_days)}">${excludeEditor(w.excludes)}<div class="card">Files you delete on this Mac stay on the NAS. The app lists them and nothing is removed until you confirm.</div>`,
-      `<h1>Ready to start</h1><label>Name</label><input id="name" value="${esc(w.name || w.folders.map(f => base(f)).join(', '))}"><div class="card">${w.folders.map(f => `<div class="mono">${esc(f)} → ${esc(destOf(f))}</div>`).join('')}<div class="sub" style="margin-top:6px">Destination: ${esc(w.dest_root)} · ${schedText(wizardSchedule(w))}</div></div>${inUseWarning(w.inUse)}<label><input id="first" type="checkbox" style="width:auto;height:auto" checked> Start the first backup now</label>`,
+      `<h1>Ready to start</h1><label>Name</label><input id="name" value="${esc(w.name || w.folders.map(f => base(f)).join(', '))}"><div class="card">${w.folders.map(f => `<div class="mono">${esc(f)} → ${esc(destOf(f))}</div>`).join('')}<div class="sub" style="margin-top:6px">Destination: ${esc(w.dest_root)} · ${schedText(wizardSchedule(w))}</div></div>${inUseWarning(w.inUse)}${photosUi.banner(w.photos)}<label><input id="first" type="checkbox" style="width:auto;height:auto" checked> Start the first backup now</label>`,
     ][step];
     d.innerHTML = `<div class="steps">${names.map((n, i) => i === step ? `<b>${i + 1} ${n}</b>` : `<span>${i + 1} ${n}</span>`).join('<span>›</span>')}</div>${body}<div class="err">${esc(error)}</div>
       <div class="row" style="justify-content:flex-end;margin-top:16px"><button id="cancel">Cancel</button>${step ? '<button id="back">Back</button>' : ''}<button class="pri" id="next">${step === 4 ? 'Create job' : 'Continue'}</button></div>`;
     $('#cancel', d).onclick = () => d.close();
     if ($('#back', d)) $('#back', d).onclick = () => { read(); step--; error = ''; draw(); };
     $('#next', d).onclick = next;
-    if ($('#add', d)) $('#add', d).onclick = async () => { const p = await T.dialog.open({ directory: true, multiple: true }); if (p) { await T.core.invoke('remember_folders', { paths: [].concat(p) }); [].concat(p).forEach(x => !w.folders.includes(x) && w.folders.push(x)); draw(); } };
-    d.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { w.folders.splice(+b.dataset.rm, 1); draw(); });
+    if ($('#add', d)) $('#add', d).onclick = async () => { const p = await T.dialog.open({ directory: true, multiple: true }); if (p) { await T.core.invoke('remember_folders', { paths: [].concat(p) }); [].concat(p).forEach(x => !w.folders.includes(x) && w.folders.push(x)); draw(); checkPhotos(); } };
+    d.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { w.folders.splice(+b.dataset.rm, 1); draw(); checkPhotos(); });
     if ($('#pick', d)) $('#pick', d).onclick = async () => { const p = await T.dialog.open({ directory: true, defaultPath: isWin ? undefined : '/Volumes' }); if (p) { await T.core.invoke('remember_folders', { paths: [p] }); w.dest_root = p; draw(); } };
     if ($('#sched', d)) $('#sched', d).onchange = e => { read(); w.sched = e.target.value; draw(); };
     if (step === 1) nasStep.bind(w, d, draw);
   };
+  // Before the first run: does a chosen folder hold a Photos library whose originals are only in iCloud?
+  async function checkPhotos() {
+    const folders = w.folders.slice();
+    let list = [];
+    try { list = await call('check_photos', { folders }); } catch { list = []; }
+    if (String(folders) !== String(w.folders)) return; // the folders changed meanwhile; the newer check wins
+    const was = photosUi.affected(w.photos).length, now = photosUi.affected(list).length;
+    w.photos = list;
+    if (was || now) { read(); draw(); }
+  }
   function read() {
     const v = id => $('#' + id, d);
     if (step === 1 && w.nas) nasStep.readForm(w, d);
@@ -719,6 +760,8 @@ const typingOnPage = () => {
   if (a && $('#main').contains(a) && a.matches('input:not([type=checkbox]):not([type=radio]), textarea, select')) return true;
   return !!($('#lickey') && $('#lickey').value.trim());
 };
+// Opening the window from the tray shows a waiting update at once, even on a page the redraw skips.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) showUpdate().catch(() => {}); });
 render(); usageUi.notice(); timer = setInterval(() => { if (!$('#dlg').open && !browse && (!runId || runLive) && !typingOnPage()) render(); }, 3000);
 // A backer://activate link from the purchase email was opened: the app already tried the key, so say what happened.
 T.event.listen('license-link', e => { toast(e.payload.message, !e.payload.ok); render(); });

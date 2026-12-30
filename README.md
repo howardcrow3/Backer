@@ -56,12 +56,12 @@ Backer costs $4.99, once, after a free 14-day trial. More at [turtlebox.studio/b
 ## Download
 
 <!-- latest-build:start -->
-**Latest build: [v1.0.0](https://github.com/howardcrow3/Backer/releases/tag/v1.0.0)** (2026-12-07)
+**Latest build: [v1.1.3](https://github.com/howardcrow3/Backer/releases/tag/v1.1.3)** (2026-12-16)
 
 | Platform | Download |
 |---|---|
-| macOS, Apple silicon | [Backer_1.0.0_aarch64.dmg](https://github.com/howardcrow3/Backer/releases/download/v1.0.0/Backer_1.0.0_aarch64.dmg) |
-| Windows 10/11, 64-bit | [Backer_1.0.0_x64_en-US.msi](https://github.com/howardcrow3/Backer/releases/download/v1.0.0/Backer_1.0.0_x64_en-US.msi) |
+| macOS, Apple silicon | [Backer_1.1.3_aarch64.dmg](https://github.com/howardcrow3/Backer/releases/download/v1.1.3/Backer_1.1.3_aarch64.dmg) |
+| Windows 10/11, 64-bit | [Backer_1.1.3_x64_en-US.msi](https://github.com/howardcrow3/Backer/releases/download/v1.1.3/Backer_1.1.3_x64_en-US.msi) |
 
 The Mac build is ad hoc signed, not notarized: right-click the app, choose Open, then Open again. The Windows MSI is unsigned: if SmartScreen warns, choose More info, then Run anyway. Older builds are on the [releases page](https://github.com/howardcrow3/Backer/releases).
 <!-- latest-build:end -->
@@ -88,7 +88,7 @@ A Mac App Store edition is in progress: paid up front, no trial, updated by the 
 
 Nothing can use it until you add it to an assistant and then allow that assistant under Settings, AI assistants. Assistants launch `backer-agent mcp-bridge` (Settings, "Connect an assistant" shows the exact JSON). The bridge only copies JSON-RPC lines between stdio and the service. The service identifies the program that launched the bridge (macOS: its code-signing requirement) and answers only after you allow it in the app.
 
-An approved assistant has twelve tools: `list_jobs`, `get_job`, `list_runs`, `get_run_summary`, `get_run_log`, `test_connection`, `run_job`, `set_schedule`, `pause_job`, `resume_job`, `delete_job` (it must give the job's exact name, and NAS files are never touched) and `create_job` (it only asks you to set one up; you choose the folders, NAS and times). It cannot delete files from the NAS or choose folders or destinations. `crates/backer-agent/tests/bridge_e2e.rs` runs a real service and a real bridge end to end.
+An approved assistant has thirteen tools: `list_jobs`, `get_job`, `list_runs`, `get_run_summary`, `get_run_log`, `test_connection`, `run_job`, `set_schedule`, `pause_job`, `resume_job`, `delete_job` (it must give the job's exact name, and NAS files are never touched) `create_job` (it only asks you to set one up; you choose the folders, NAS and times) and `backup_health` (the weekly report as it stands: "am I backed up?"). It cannot delete files from the NAS or choose folders or destinations. `crates/backer-agent/tests/bridge_e2e.rs` runs a real service and a real bridge end to end.
 
 ## Build from source
 

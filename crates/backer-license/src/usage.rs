@@ -16,6 +16,25 @@ use serde_json::{json, Value};
 
 pub const USAGE_URL: &str = "https://feedback.turtlebox.studio/v1/usage";
 
+/// Our own computers (the High Turtle team's) send no usage statistics, so they don't show up as installs on the
+/// funnel dashboard. A computer is ours when the file `.turtlebox-internal` exists in the user's home folder
+/// (macOS/Linux: `touch ~/.turtlebox-internal`; Windows PowerShell: `New-Item $HOME\.turtlebox-internal`).
+/// The same marker works for Backer, CeeVee and Golden.
+pub const INTERNAL_MARKER: &str = ".turtlebox-internal";
+
+/// True on a computer marked as ours (see [`INTERNAL_MARKER`]).
+pub fn our_machine() -> bool {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+    home.map(|h| our_machine_in(std::path::Path::new(&h))).unwrap_or(false)
+}
+
+/// [`our_machine`] for a given home folder.
+pub fn our_machine_in(home: &std::path::Path) -> bool {
+    home.join(INTERNAL_MARKER).exists()
+}
+
 /// Every feature id Backer reports. A pull request that adds a feature adds its id here in the same change.
 /// Ids are never reused for something else.
 pub const CATALOG: &[&str] = &[
@@ -57,6 +76,9 @@ pub const CATALOG: &[&str] = &[
     // Integrity
     "backer.integrity.verify",
     "backer.integrity.schedule",
+    "backer.restore_test.run",
+    "backer.restore_test.schedule",
+    "backer.health_report.toggle",
     // License
     "backer.license.activate",
     "backer.license.deactivate",
@@ -128,6 +150,10 @@ pub fn agent_method(method: &str) -> Option<(&'static str, Signal)> {
         "start_verification" => ("backer.integrity.verify", Used),
         "cancel_verification" => ("backer.integrity.verify", Abandoned),
         "set_verify_schedule" => ("backer.integrity.schedule", Used),
+        "start_restore_test" => ("backer.restore_test.run", Used),
+        "cancel_restore_test" => ("backer.restore_test.run", Abandoned),
+        "set_restore_test_schedule" => ("backer.restore_test.schedule", Used),
+        "set_health_report" => ("backer.health_report.toggle", Used),
         "set_license_key" => ("backer.license.activate", Used),
         "deactivate_license" => ("backer.license.deactivate", Used),
         "retry_activation" => ("backer.license.retry", Used),
@@ -371,12 +397,13 @@ mod tests {
 
     #[test]
     fn every_mapped_agent_call_is_in_the_catalog() {
-        for m in ["save_job", "run_job", "cancel_restore", "nas_browse", "dismiss_new_job_request", "set_verify_schedule"] {
+        for m in ["save_job", "run_job", "cancel_restore", "nas_browse", "dismiss_new_job_request", "set_verify_schedule", "start_restore_test", "set_restore_test_schedule", "set_health_report"] {
             let (id, _) = agent_method(m).unwrap();
             assert!(known(id), "{id}");
         }
         assert!(agent_method("list_jobs").is_none());
         assert!(agent_method("license_status").is_none());
+        assert!(agent_method("health_report").is_none(), "the Jobs page polls it");
     }
 
     #[test]
@@ -442,5 +469,15 @@ mod tests {
     fn state_file_from_an_earlier_build_still_loads() {
         let s: State = serde_json::from_str(r#"{"enabled": false, "notice_seen": true}"#).unwrap();
         assert!(s.notice_seen);
+    }
+
+    #[test]
+    fn internal_marker_marks_our_machine() {
+        let dir = std::env::temp_dir().join(format!("ht-internal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!our_machine_in(&dir));
+        std::fs::write(dir.join(INTERNAL_MARKER), b"").unwrap();
+        assert!(our_machine_in(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

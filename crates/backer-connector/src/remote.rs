@@ -79,6 +79,7 @@ impl<R: Read> Read for HashRead<'_, R> {
         let r = self.inner.read(buf)?;
         self.h.update(&buf[..r]);
         *self.n += r as u64;
+        crate::heartbeat::beat();
         Ok(r)
     }
 }
@@ -91,6 +92,7 @@ impl Write for HashWrite {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.h.update(buf);
         self.n += buf.len() as u64;
+        crate::heartbeat::beat();
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {

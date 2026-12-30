@@ -21,6 +21,9 @@
   --on-ink:#f7f3ea;
   --danger:#8f3b2a;
   --ok:#3f6b4a;
+  --ok-soft:#dfe9dc;
+  --on-ok:#f7f3ea;
+  --ok-dot:#34c759;
   --scrim:rgba(28,24,18,.42);
   --shadow-pop:0 8px 28px rgba(28,24,18,.16),0 1px 3px rgba(28,24,18,.1);
   --s1:#257de0;
@@ -47,6 +50,9 @@
   --on-ink:#1c1c1c;
   --danger:#e58e80;
   --ok:#8fc29b;
+  --ok-soft:#25332a;
+  --on-ok:#1c1c1c;
+  --ok-dot:#30d158;
   --scrim:rgba(0,0,0,.6);
   --shadow-pop:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4);
   --s1:#338ced;
@@ -73,6 +79,9 @@
   --on-ink:#1c1c1c;
   --danger:#e58e80;
   --ok:#8fc29b;
+  --ok-soft:#25332a;
+  --on-ok:#1c1c1c;
+  --ok-dot:#30d158;
   --scrim:rgba(0,0,0,.6);
   --shadow-pop:0 8px 28px rgba(0,0,0,.5),0 1px 3px rgba(0,0,0,.4);
   --s1:#338ced;
@@ -99,6 +108,9 @@
   --on-ink:#f7f3ea;
   --danger:#8f3b2a;
   --ok:#3f6b4a;
+  --ok-soft:#dfe9dc;
+  --on-ok:#f7f3ea;
+  --ok-dot:#34c759;
   --scrim:rgba(28,24,18,.42);
   --shadow-pop:0 8px 28px rgba(28,24,18,.16),0 1px 3px rgba(28,24,18,.1);
   --s1:#257de0;

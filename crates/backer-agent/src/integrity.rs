@@ -149,7 +149,8 @@ impl Agent {
         let store = self.store()?;
         for job in store.list_jobs()? {
             let schedule = store.verify_schedule(job.id)?;
-            if schedule == Schedule::Manual {
+            // Off, or nothing on the NAS yet: a check of an empty backup would only report "0 files intact".
+            if schedule == Schedule::Manual || store.count_files(job.id)? == 0 {
                 self.integrity.pending.lock().unwrap().remove(&job.id);
                 continue;
             }

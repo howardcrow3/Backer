@@ -207,6 +207,7 @@ dependencies = [
  "backer-core",
  "backer-store",
  "blake3",
+ "rusqlite",
  "serde",
  "tempfile",
  "thiserror",
