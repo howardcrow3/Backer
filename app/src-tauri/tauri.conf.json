@@ -41,6 +41,8 @@
     "windows": {
       "wix": {
         "language": "en-US",
+        "bannerPath": "wix/banner.bmp",
+        "dialogImagePath": "wix/dialog.bmp",
         "upgradeCode": "b2761403-b215-5a24-8472-dac461da718e"
       }
     }
