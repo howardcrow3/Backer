@@ -127,9 +127,18 @@ jobs:
           security unlock-keychain -p "$KCPW" "$KC"
           echo "$APP_P12" | base64 --decode > "$RUNNER_TEMP/app.p12"
           echo "$INST_P12" | base64 --decode > "$RUNNER_TEMP/inst.p12"
+          # Say what each .p12 holds (certificate name, and whether its private key is inside) so a wrong export is easy to spot.
+          for f in app inst; do
+            echo "== $f.p12"
+            openssl pkcs12 -in "$RUNNER_TEMP/$f.p12" -passin env:CERT_PW -nokeys -legacy 2>/dev/null | openssl x509 -noout -subject -enddate 2>/dev/null \
+              || openssl pkcs12 -in "$RUNNER_TEMP/$f.p12" -passin env:CERT_PW -nokeys 2>/dev/null | openssl x509 -noout -subject -enddate || echo "could not read the certificate (wrong password or not a .p12?)"
+            K=$( { openssl pkcs12 -in "$RUNNER_TEMP/$f.p12" -passin env:CERT_PW -nocerts -nodes -legacy 2>/dev/null || openssl pkcs12 -in "$RUNNER_TEMP/$f.p12" -passin env:CERT_PW -nocerts -nodes 2>/dev/null; } | grep -c "PRIVATE KEY-----" || true)
+            [ "$K" -gt 0 ] && echo "private key: included" || echo "::warning::$f.p12 has no private key: export the certificate together with its key from My Certificates"
+          done
           security import "$RUNNER_TEMP/app.p12" -P "$CERT_PW" -A -t cert -f pkcs12 -k "$KC"
           security import "$RUNNER_TEMP/inst.p12" -P "$CERT_PW" -A -t cert -f pkcs12 -k "$KC"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC"
+          echo "== signing identities in the keychain"; security find-identity "$KC"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" > /dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           APP_ID=$(security find-identity -v -p codesigning "$KC" | grep -E "Apple Distribution|3rd Party Mac Developer Application" | head -1 | sed -E 's/.*"(.*)".*/\1/')
           INST_ID=$(security find-identity -v "$KC" | grep -E "Mac Installer Distribution|3rd Party Mac Developer Installer" | head -1 | sed -E 's/.*"(.*)".*/\1/')
