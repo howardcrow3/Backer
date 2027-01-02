@@ -5,5 +5,9 @@
   <!-- Shown by macOS the first time Backer connects to a NAS on the local network. -->
   <key>NSLocalNetworkUsageDescription</key>
   <string>Backer connects to your NAS on the local network to copy your files to it.</string>
+  <!-- Backer only uses encryption built into macOS and standard protocols (HTTPS, SMB, SSH for SFTP), which is
+       exempt, so App Store Connect stops asking the export compliance question for every build. -->
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
 </dict>
 </plist>
